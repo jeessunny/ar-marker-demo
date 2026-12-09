@@ -18,23 +18,27 @@ ar-marker-demo/
 └── README.md
 ```
 
-## Features
+## Key Tracking, Orientation & Framing Improvements
 
-- **Manual AR start**: Camera permission is requested only after tapping **Start AR**.
-- **Rear-camera tracking**: Configured for mobile rear-camera capture (`facingMode: "environment"`).
-- **Large target index `0` spawn**: Renders `assets/fire-dragon.glb` upright and oversized (`scale="0.55 0.55 0.55"` default, ~4.4× the marker width) above `assets/targets.mind`, preserving original scales, horns, membranes, and glowing eye materials.
-- **Live animation & size controls**: Switch between `Idle`, `Fly`, `Roar`, `Attack`, and `Walk` animations or toggle scale (`Fit` `0.3`, `Big` `0.55`, `Giant` `0.85`) while the marker is tracked.
-- **Scanning & visibility states**: Displays an amber framing reticle while searching, reveals the dragon and controls on detection, and hides them when the marker leaves view.
-- **Clean teardown**: **Stop AR** stops the camera stream, disposes MindAR tracking, and returns to the landing screen.
+- **Camera resolution, continuous focus & framing**: Requests orientation-matched HD rear-camera capture (`960×1280` portrait / `1280×960` landscape with `aspectRatio` matching the viewport), enables continuous autofocus (`focusMode: "continuous"`) and auto-exposure when supported, synchronizes A-Frame canvas `resize()` and MindAR `_resize()` projection updates across viewport/address-bar shifts, and restarts cleanly if the video stream flips orientation.
+- **MindAR stability tuning**: Configured with `warmupTolerance: 2`, `missTolerance: 12`, `filterMinCF: 0.0003`, and `filterBeta: 1000` to acquire the marker cleanly and prevent premature `targetLost` flicker when moving slightly farther back.
+- **Correct GLB orientation & independent scaling**: `fire-dragon.glb` uses glTF Y-up (`0..3.797`) and +Z-forward (`-5.617..+2.563`), so `#dragon-model` sits at `rotation="0 0 0"` inside `#dragon-anchor` (upright facing the viewer by default, with a **Table** `90 0 0` toggle for flat desk markers) without rotating `<a-camera>` or `<a-scene>`. Scale is computed from the GLB's `THREE.Box3` height independently of marker dimensions (`Big` default `1.8`, `Fit` `1.0`, `Giant` `2.7`).
+- **Live skeletal animations**: Custom `dragon-animator` component drives `THREE.AnimationMixer` across `Idle`, `Fly`, `Roar`, `Attack`, and `Walk`.
+
+## Recommended Marker Size & Feature Guidance
+
+- **Recommended physical marker size**: Print the square marker at **16 cm × 16 cm to 20 cm × 20 cm** (`~6.5–8 in` square) on **matte non-glossy paper** so MindAR's smaller pyramid levels remain sharp at **40–100 cm** viewing distance.
+- **Feature distribution in `assets/targets.mind`**:
+  - `trackingData[1]` (`128×128`) contains 31 tracking points distributed across the 3×3 grid (`~29%` center, with points on the inner dragon silhouette as well as borders).
+  - Because the current marker uses solid black-and-white shapes with four symmetric corner L-brackets and open white margins, coarse matching levels (`L8`–`L11`, `200px`–`100px`) drop to 34–73 features. If you recompile a custom marker in the future, adding varied asymmetric grayscale/color texture across the interior and avoiding identical corner brackets will further extend long-range detection.
 
 ## Testing with the Printed Marker
 
 1. Open the deployed HTTPS GitHub Pages URL in **Chrome on Android**.
-2. Place the printed marker image (corresponding to target `0` in `assets/targets.mind`) flat on a well-lit table or floor without strong glare.
+2. Display or print the marker image (`targets.mind` target `0`) at ~16–20 cm without glare.
 3. Tap **Start AR** and grant rear-camera permission when Chrome prompts.
-4. Hold your phone 35–60 cm above the marker (stepping slightly back lets the full wingspan fit comfortably in view).
-5. Once recognized, the Fire Dragon appears large above the marker; use the bottom dock to trigger **Fly**, **Roar**, **Attack**, or **Giant** scale.
-6. Move the marker out of view to verify the model hides and the scanning indicator returns, or tap **Stop AR** to stop the camera and return to the landing screen.
+4. Hold your phone 35–80 cm in front of the marker; once detected, use the bottom controls to switch between **Idle**, **Fly**, **Roar**, **Attack**, **Walk**, size (**Fit / Big / Giant**), and placement (**Upright / Table**).
+5. Tap **Stop AR** to stop the camera stream and return to the landing screen.
 
 ## Credits
 
@@ -42,4 +46,4 @@ ar-marker-demo/
 
 ## Deployment
 
-Pushing to `main` triggers `.github/workflows/deploy.yml`, which packages `index.html`, `style.css`, `app.js`, and `assets/` and deploys directly to **GitHub Pages** via GitHub Actions.
+Pushing to `main` triggers `.github/workflows/deploy.yml`, deploying static assets to **GitHub Pages** via GitHub Actions.

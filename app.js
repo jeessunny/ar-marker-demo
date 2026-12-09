@@ -3,18 +3,25 @@
 
   const MARKER_PATH = "./assets/targets.mind";
   const MODEL_PATH = "./assets/fire-dragon.glb";
-  const DEFAULT_SCALE = "0.55";
+  const DEFAULT_TARGET_HEIGHT = 1.8;
   const START_TIMEOUT_MS = 25000;
+
+  const PLACEMENT_PRESETS = {
+    upright: { position: "0 -0.4 0.12", rotation: "0 0 0" },
+    tabletop: { position: "0 0 0.05", rotation: "90 0 0" },
+  };
 
   if (window.AFRAME && !window.AFRAME.components["dragon-animator"]) {
     window.AFRAME.registerComponent("dragon-animator", {
       schema: {
         clip: { type: "string", default: "Idle" },
+        targetHeight: { type: "number", default: DEFAULT_TARGET_HEIGHT },
       },
       init() {
         this.mixer = null;
         this.actions = {};
         this.activeAction = null;
+        this.nativeHeight = 3.8;
         this.onModelLoaded = (event) => {
           const model =
             (event.detail && event.detail.model) || this.el.getObject3D("mesh");
@@ -32,6 +39,16 @@
         if (this.mixer) {
           this.mixer.stopAllAction();
         }
+
+        // Measure GLB geometry independently of marker dimensions before applying scale.
+        this.el.object3D.scale.set(1, 1, 1);
+        model.updateMatrixWorld(true);
+        const box = new window.AFRAME.THREE.Box3().setFromObject(model);
+        const size = new window.AFRAME.THREE.Vector3();
+        box.getSize(size);
+        this.nativeHeight = size.y > 0.1 ? size.y : 3.8;
+        this.applyTargetHeight();
+
         this.mixer = new window.AFRAME.THREE.AnimationMixer(model);
         this.actions = {};
         this.activeAction = null;
@@ -42,6 +59,12 @@
         });
 
         this.playClip(this.data.clip || "Idle");
+      },
+      applyTargetHeight() {
+        const refHeight = this.nativeHeight || 3.8;
+        const desiredHeight = this.data.targetHeight || DEFAULT_TARGET_HEIGHT;
+        const uniformScale = desiredHeight / refHeight;
+        this.el.object3D.scale.set(uniformScale, uniformScale, uniformScale);
       },
       playClip(clipName) {
         if (!this.mixer) return;
@@ -60,6 +83,9 @@
       update(oldData) {
         if (oldData.clip !== this.data.clip) {
           this.playClip(this.data.clip);
+        }
+        if (oldData.targetHeight !== this.data.targetHeight) {
+          this.applyTargetHeight();
         }
       },
       tick(_time, delta) {
@@ -86,6 +112,7 @@
   const sceneEl = document.getElementById("ar-scene");
   const dragonAsset = document.getElementById("dragon-asset");
   const markerTarget = document.getElementById("marker-target");
+  const dragonAnchor = document.getElementById("dragon-anchor");
   const dragonModel = document.getElementById("dragon-model");
 
   const arHud = document.getElementById("ar-hud");
@@ -112,6 +139,7 @@
   let markerVerified = false;
   let cancelRequested = false;
   let startTimeoutId = null;
+  let orientationRestartTimer = null;
   let activeSession = 0;
 
   function setStatus(status, label) {
@@ -126,8 +154,16 @@
     }
   }
 
+  function clearOrientationTimer() {
+    if (orientationRestartTimer !== null) {
+      window.clearTimeout(orientationRestartTimer);
+      orientationRestartTimer = null;
+    }
+  }
+
   function showError(title, detail) {
     clearStartTimer();
+    clearOrientationTimer();
     appState = "error";
     teardownArEngine();
     loadingOverlay.hidden = true;
@@ -199,6 +235,40 @@
     }
   }
 
+  function syncCameraFraming() {
+    if (appState !== "scanning" && appState !== "tracking") return;
+    if (sceneEl && typeof sceneEl.resize === "function") {
+      sceneEl.resize();
+    }
+    if (arSystem && typeof arSystem._resize === "function") {
+      arSystem._resize();
+    }
+  }
+
+  function handleVideoDimensionChange() {
+    if (appState !== "scanning" && appState !== "tracking") return;
+    if (!arSystem || !arSystem.controller || !arSystem.video) return;
+
+    const vw = arSystem.video.videoWidth;
+    const vh = arSystem.video.videoHeight;
+    if (!vw || !vh) return;
+
+    if (
+      vw !== arSystem.controller.inputWidth ||
+      vh !== arSystem.controller.inputHeight
+    ) {
+      clearOrientationTimer();
+      orientationRestartTimer = window.setTimeout(() => {
+        if (appState !== "scanning" && appState !== "tracking") return;
+        teardownArEngine();
+        appState = "idle";
+        startAR();
+      }, 150);
+    } else {
+      syncCameraFraming();
+    }
+  }
+
   function enterArShell() {
     document.body.classList.add("ar-active");
     landingScreen.hidden = true;
@@ -212,6 +282,7 @@
 
   function exitToLanding() {
     clearStartTimer();
+    clearOrientationTimer();
     activeSession += 1;
     if (appState === "starting") {
       cancelRequested = true;
@@ -299,23 +370,140 @@
     };
   }
 
-  function patchMindArResize(system) {
-    if (!system || system._patchedSafeResize || typeof system._resize !== "function") {
+  function applyTrackFocusAndExposure(stream) {
+    const [track] = stream.getVideoTracks();
+    if (
+      !track ||
+      typeof track.getCapabilities !== "function" ||
+      typeof track.applyConstraints !== "function"
+    ) {
       return;
     }
-    const originalResize = system._resize.bind(system);
-    system._resize = function safeResize() {
-      if (
-        !this.video ||
-        !this.video.isConnected ||
-        !this.video.videoWidth ||
-        !this.controller
-      ) {
-        return;
+
+    try {
+      const caps = track.getCapabilities();
+      const advanced = [];
+      if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+        advanced.push({ focusMode: "continuous" });
       }
-      return originalResize();
-    };
-    system._patchedSafeResize = true;
+      if (
+        Array.isArray(caps.exposureMode) &&
+        caps.exposureMode.includes("continuous")
+      ) {
+        advanced.push({ exposureMode: "continuous" });
+      }
+      if (advanced.length > 0) {
+        track.applyConstraints({ advanced }).catch(() => {});
+      }
+    } catch (_err) {
+      // Ignore camera drivers that do not expose track capabilities.
+    }
+  }
+
+  function patchMindArSystem(system) {
+    if (!system) return;
+
+    if (!system._patchedSafeResize && typeof system._resize === "function") {
+      const originalResize = system._resize.bind(system);
+      system._resize = function safeResize() {
+        if (
+          !this.video ||
+          !this.video.isConnected ||
+          !this.video.videoWidth ||
+          !this.video.videoHeight ||
+          !this.controller
+        ) {
+          return;
+        }
+        return originalResize();
+      };
+      system._patchedSafeResize = true;
+    }
+
+    if (!system._patchedVideo) {
+      system._startVideo = function patchedStartVideo() {
+        this.video = document.createElement("video");
+        this.video.setAttribute("autoplay", "");
+        this.video.setAttribute("muted", "");
+        this.video.setAttribute("playsinline", "");
+        this.video.muted = true;
+        this.video.playsInline = true;
+        this.video.style.position = "absolute";
+        this.video.style.top = "0px";
+        this.video.style.left = "0px";
+        this.video.style.zIndex = "-2";
+        this.container.appendChild(this.video);
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          this.el.emit("arError", { error: "VIDEO_FAIL" });
+          this.ui.showCompatibility();
+          return;
+        }
+
+        const cw = this.container.clientWidth || window.innerWidth || 360;
+        const ch = this.container.clientHeight || window.innerHeight || 640;
+        const isPortrait = ch >= cw;
+
+        const hdConstraints = {
+          audio: false,
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: isPortrait ? 960 : 1280 },
+            height: { ideal: isPortrait ? 1280 : 960 },
+            aspectRatio: { ideal: cw / ch },
+            frameRate: { ideal: 30, max: 60 },
+          },
+        };
+
+        const openCamera = () =>
+          navigator.mediaDevices.getUserMedia(hdConstraints).catch((err) => {
+            if (
+              err &&
+              (err.name === "OverconstrainedError" ||
+                err.name === "ConstraintNotSatisfiedError")
+            ) {
+              return navigator.mediaDevices.getUserMedia({
+                audio: false,
+                video: { facingMode: "environment" },
+              });
+            }
+            throw err;
+          });
+
+        openCamera()
+          .then((stream) => {
+            if (!this.video || cancelRequested || appState === "idle") {
+              stream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+
+            applyTrackFocusAndExposure(stream);
+
+            this.video.addEventListener(
+              "loadedmetadata",
+              () => {
+                if (!this.video || cancelRequested || appState === "idle") {
+                  stream.getTracks().forEach((t) => t.stop());
+                  return;
+                }
+                this.video.setAttribute("width", this.video.videoWidth);
+                this.video.setAttribute("height", this.video.videoHeight);
+                this.video.play().catch(() => {});
+                this._startAR();
+              },
+              { once: true }
+            );
+
+            this.video.addEventListener("resize", handleVideoDimensionChange);
+            this.video.srcObject = stream;
+          })
+          .catch((err) => {
+            console.log("getUserMedia error", err);
+            this.el.emit("arError", { error: "VIDEO_FAIL" });
+          });
+      };
+      system._patchedVideo = true;
+    }
   }
 
   function startAR() {
@@ -383,9 +571,17 @@
     });
   }
 
+  function applyPlacementPose(poseKey) {
+    const preset = PLACEMENT_PRESETS[poseKey] || PLACEMENT_PRESETS.upright;
+    if (!dragonAnchor) return;
+    dragonAnchor.setAttribute("position", preset.position);
+    dragonAnchor.setAttribute("rotation", preset.rotation);
+  }
+
   function wireDragonControls() {
     const clipButtons = dragonControls.querySelectorAll("[data-clip]");
-    const scaleButtons = dragonControls.querySelectorAll("[data-scale]");
+    const heightButtons = dragonControls.querySelectorAll("[data-height]");
+    const poseButtons = dragonControls.querySelectorAll("[data-pose]");
 
     clipButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -398,11 +594,23 @@
       });
     });
 
-    scaleButtons.forEach((btn) => {
+    heightButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
-        const s = btn.dataset.scale || DEFAULT_SCALE;
-        dragonModel.setAttribute("scale", `${s} ${s} ${s}`);
-        scaleButtons.forEach((item) =>
+        const targetHeight = parseFloat(btn.dataset.height);
+        if (!Number.isFinite(targetHeight)) return;
+        dragonModel.setAttribute("dragon-animator", "targetHeight", targetHeight);
+        heightButtons.forEach((item) =>
+          item.classList.toggle("is-active", item === btn)
+        );
+      });
+    });
+
+    poseButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pose = btn.dataset.pose;
+        if (!pose) return;
+        applyPlacementPose(pose);
+        poseButtons.forEach((item) =>
           item.classList.toggle("is-active", item === btn)
         );
       });
@@ -431,9 +639,12 @@
         modelLoaded ? "Scanning for marker" : "Scanning (loading dragon…)"
       );
 
-      if (typeof sceneEl.resize === "function") {
-        sceneEl.resize();
-      }
+      syncCameraFraming();
+      window.requestAnimationFrame(syncCameraFraming);
+    });
+
+    sceneEl.addEventListener("rendererresize", () => {
+      if (appState !== "scanning" && appState !== "tracking") return;
       if (arSystem && typeof arSystem._resize === "function") {
         arSystem._resize();
       }
@@ -510,7 +721,7 @@
       startBtn.textContent = "AR unavailable";
       return;
     }
-    patchMindArResize(arSystem);
+    patchMindArSystem(arSystem);
     startBtn.disabled = false;
     startBtn.textContent = "Start AR";
   }
@@ -544,6 +755,17 @@
     stopBtn.addEventListener("click", exitToLanding);
     cancelStartBtn.addEventListener("click", exitToLanding);
     backBtn.addEventListener("click", exitToLanding);
+
+    const scheduleFramingSync = () => {
+      window.requestAnimationFrame(syncCameraFraming);
+    };
+    window.addEventListener("resize", scheduleFramingSync);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", scheduleFramingSync);
+    }
+    window.addEventListener("orientationchange", () => {
+      window.setTimeout(scheduleFramingSync, 140);
+    });
 
     window.addEventListener("pagehide", () => {
       if (appState !== "idle") {

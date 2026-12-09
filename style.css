@@ -277,10 +277,18 @@ body.ar-active .ar-container {
   pointer-events: auto;
 }
 
-.ar-container a-scene,
-.ar-container canvas.a-canvas {
-  width: 100% !important;
-  height: 100% !important;
+.ar-container a-scene {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ar-container video {
+  max-width: none !important;
+  max-height: none !important;
+  display: block;
+  pointer-events: none;
 }
 
 /* AR HUD */
@@ -459,6 +467,13 @@ body.ar-active .ar-container {
   justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.control-divider {
+  width: 1px;
+  height: 20px;
+  background-color: var(--border-warm);
+  margin: 0 2px;
 }
 
 .chip-btn {

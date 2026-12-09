@@ -170,8 +170,9 @@
             Preparing viewer…
           </button>
           <p class="permission-note">
-            Camera access is requested only after you tap Start AR. Fire Dragon
-            model by vinish.dev (CC BY 4.0).
+            For best detection range, print the marker at 16–20 cm on matte
+            paper. Camera access starts only after tapping Start AR. Model by
+            vinish.dev (CC BY 4.0).
           </p>
         </footer>
       </div>
@@ -180,7 +181,7 @@
     <div id="ar-container" class="ar-container" aria-hidden="true">
       <a-scene
         id="ar-scene"
-        mindar-image="imageTargetSrc: ./assets/targets.mind; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0005; filterBeta: 1000; warmupTolerance: 3; missTolerance: 4;"
+        mindar-image="imageTargetSrc: ./assets/targets.mind; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0003; filterBeta: 1000; warmupTolerance: 2; missTolerance: 12;"
         embedded
         color-space="sRGB"
         renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true;"
@@ -216,15 +217,21 @@
         <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
 
         <a-entity id="marker-target" mindar-image-target="targetIndex: 0">
-          <a-gltf-model
-            id="dragon-model"
-            src="#dragon-asset"
-            position="0 0 0.05"
-            rotation="90 0 0"
-            scale="0.55 0.55 0.55"
-            dragon-animator="clip: Idle"
-            visible="false"
-          ></a-gltf-model>
+          <a-entity
+            id="dragon-anchor"
+            position="0 -0.4 0.12"
+            rotation="0 0 0"
+          >
+            <a-gltf-model
+              id="dragon-model"
+              src="#dragon-asset"
+              position="0 0 0"
+              rotation="0 0 0"
+              scale="0.48 0.48 0.48"
+              dragon-animator="clip: Idle; targetHeight: 1.8"
+              visible="false"
+            ></a-gltf-model>
+          </a-entity>
         </a-entity>
       </a-scene>
     </div>
@@ -262,7 +269,7 @@
         id="dragon-controls"
         class="dragon-controls"
         hidden
-        aria-label="Dragon animation and scale controls"
+        aria-label="Dragon animation, scale, and placement controls"
       >
         <div class="control-row" role="group" aria-label="Dragon animation">
           <button
@@ -286,19 +293,30 @@
           </button>
         </div>
 
-        <div class="control-row" role="group" aria-label="Dragon size">
-          <button class="chip-btn" type="button" data-scale="0.3">
+        <div class="control-row" role="group" aria-label="Dragon size and placement">
+          <button class="chip-btn" type="button" data-height="1.0">
             Fit
           </button>
           <button
             class="chip-btn is-active"
             type="button"
-            data-scale="0.55"
+            data-height="1.8"
           >
             Big
           </button>
-          <button class="chip-btn" type="button" data-scale="0.85">
+          <button class="chip-btn" type="button" data-height="2.7">
             Giant
+          </button>
+          <span class="control-divider" aria-hidden="true"></span>
+          <button
+            class="chip-btn is-active"
+            type="button"
+            data-pose="upright"
+          >
+            Upright
+          </button>
+          <button class="chip-btn" type="button" data-pose="tabletop">
+            Table
           </button>
         </div>
       </section>
