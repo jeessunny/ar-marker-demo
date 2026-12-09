@@ -156,6 +156,16 @@ body.ar-active {
   display: block;
 }
 
+.model-preview-img {
+  width: auto;
+  max-width: 100%;
+  max-height: 200px;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+  display: block;
+}
+
 .hero-title {
   margin: 0;
   font-family: "Fraunces", Georgia, serif;
@@ -414,6 +424,13 @@ body.ar-active {
   justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.control-divider {
+  width: 1px;
+  height: 20px;
+  background-color: var(--border-warm);
+  margin: 0 2px;
 }
 
 .chip-btn {

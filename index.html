@@ -40,14 +40,21 @@
         <header class="brand-bar">
           <div class="brand-identity">
             <span class="brand-crest" aria-hidden="true"></span>
-            <span class="brand-name">Fire Dragon AR</span>
+            <span id="brand-title" class="brand-name">Fire Dragon AR</span>
           </div>
           <span class="scale-tag">Plane AR</span>
         </header>
 
         <section class="hero-block" aria-labelledby="hero-title">
           <div class="stage-card" aria-hidden="true">
+            <img
+              id="model-preview-img"
+              class="model-preview-img"
+              hidden
+              alt=""
+            />
             <svg
+              id="default-emblem"
               class="dragon-emblem"
               viewBox="0 0 280 210"
               fill="none"
@@ -165,11 +172,11 @@
           </div>
 
           <h1 id="hero-title" class="hero-title">
-            Place the Fire Dragon in your world
+            Place Fire Dragon in your world
           </h1>
-          <p class="hero-copy">
+          <p id="hero-copy" class="hero-copy">
             Scan a table, desk, or floor with your camera, then tap the surface
-            ring to anchor the animated 3D dragon in place.
+            ring to anchor the 3D model in place.
           </p>
         </section>
 
@@ -184,15 +191,20 @@
           >
             Checking WebXR support…
           </button>
-          <p class="permission-note">
+          <p id="permission-note" class="permission-note">
             No printed marker required. Requires Google Chrome with WebXR &amp;
-            ARCore on Android over HTTPS. Model by vinish.dev (CC BY 4.0).
+            ARCore on Android over HTTPS. Fire Dragon model by vinish.dev (CC BY 4.0).
           </p>
         </footer>
       </div>
     </main>
 
-    <div id="ar-canvas-host" class="ar-canvas-host" aria-hidden="true"></div>
+    <div
+      id="ar-canvas-host"
+      class="ar-canvas-host"
+      hidden
+      aria-hidden="true"
+    ></div>
 
     <div id="ar-hud" class="ar-hud" hidden aria-hidden="true">
       <header class="hud-top">
@@ -216,35 +228,37 @@
         id="dragon-controls"
         class="dragon-controls hud-interactive"
         hidden
-        aria-label="Dragon animation and placement controls"
+        aria-label="Model animation and placement controls"
       >
-        <p class="gesture-hint">
-          Drag to move, pinch to scale, twist with two fingers to rotate
+        <p id="gesture-hint" class="gesture-hint">
+          Swipe with one finger to rotate, pinch with two to scale
         </p>
 
-        <div class="control-row" role="group" aria-label="Dragon animation">
+        <div
+          id="animation-row"
+          class="control-row"
+          role="group"
+          aria-label="Model animations"
+        ></div>
+
+        <div class="control-row" role="group" aria-label="Gesture mode and placement">
           <button
+            id="mode-rotate-btn"
             class="chip-btn is-active"
             type="button"
-            data-clip="Idle"
+            data-mode="rotate"
           >
-            Idle
+            Rotate
           </button>
-          <button class="chip-btn" type="button" data-clip="Fly">
-            Fly
+          <button
+            id="mode-move-btn"
+            class="chip-btn"
+            type="button"
+            data-mode="move"
+          >
+            Move
           </button>
-          <button class="chip-btn" type="button" data-clip="Roar">
-            Roar
-          </button>
-          <button class="chip-btn" type="button" data-clip="Attack">
-            Attack
-          </button>
-          <button class="chip-btn" type="button" data-clip="Walk">
-            Walk
-          </button>
-        </div>
-
-        <div class="control-row" role="group" aria-label="Placement actions">
+          <span class="control-divider" aria-hidden="true"></span>
           <button id="reset-ar-btn" class="chip-btn chip-action" type="button">
             Reset
           </button>

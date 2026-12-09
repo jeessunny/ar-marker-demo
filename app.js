@@ -1,15 +1,35 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const MODEL_PATH = "./assets/fire-dragon.glb";
-const INITIAL_MODEL_HEIGHT_M = 0.45;
+const DEFAULT_MODEL_ID = "fire-dragon";
+const DEFAULT_TARGET_HEIGHT_M = 0.45;
 const MIN_SCALE_FACTOR = 0.25;
 const MAX_SCALE_FACTOR = 6.0;
+const ROTATE_RAD_PER_PX = 0.01;
 const HORIZONTAL_NORMAL_MIN_Y = 0.88;
 const DRAG_MIN_DIST_M = 0.25;
 const DRAG_MAX_DIST_M = 6.0;
 const TAP_MAX_MOVE_PX = 14;
 const TAP_MAX_DURATION_MS = 450;
+const SESSION_END_TIMEOUT_MS = 900;
+
+/**
+ * Registry of named models for QR-code entry links (e.g. ?model=fire-dragon).
+ * Additional models & preview images can be registered here or passed via safe
+ * relative query params (?model=./assets/item.glb&image=./assets/item.png&name=Item).
+ */
+const MODEL_CATALOG = {
+  "fire-dragon": {
+    id: "fire-dragon",
+    name: "Fire Dragon",
+    description:
+      "Scan a table, desk, or floor with your camera, then tap the surface ring to anchor the animated 3D dragon in place.",
+    credit: "Fire Dragon model by vinish.dev (CC BY 4.0).",
+    modelPath: "./assets/fire-dragon.glb",
+    imagePath: null,
+    targetHeight: 0.45,
+  },
+};
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tempPos = new THREE.Vector3();
@@ -26,8 +46,14 @@ const raycaster = new THREE.Raycaster();
 
 // DOM references
 const landingScreen = document.getElementById("landing-screen");
+const brandTitle = document.getElementById("brand-title");
+const modelPreviewImg = document.getElementById("model-preview-img");
+const defaultEmblem = document.getElementById("default-emblem");
+const heroTitle = document.getElementById("hero-title");
+const heroCopy = document.getElementById("hero-copy");
 const contextWarning = document.getElementById("context-warning");
 const startBtn = document.getElementById("start-ar-btn");
+const permissionNote = document.getElementById("permission-note");
 const arCanvasHost = document.getElementById("ar-canvas-host");
 
 const arHud = document.getElementById("ar-hud");
@@ -37,6 +63,10 @@ const stopBtn = document.getElementById("stop-ar-btn");
 const surfaceHint = document.getElementById("surface-hint");
 const surfaceHintText = document.getElementById("surface-hint-text");
 const dragonControls = document.getElementById("dragon-controls");
+const gestureHint = document.getElementById("gesture-hint");
+const animationRow = document.getElementById("animation-row");
+const modeRotateBtn = document.getElementById("mode-rotate-btn");
+const modeMoveBtn = document.getElementById("mode-move-btn");
 const resetBtn = document.getElementById("reset-ar-btn");
 const repositionBtn = document.getElementById("reposition-ar-btn");
 
@@ -51,9 +81,12 @@ const errorDetail = document.getElementById("error-detail");
 const retryBtn = document.getElementById("retry-ar-btn");
 const backBtn = document.getElementById("back-landing-btn");
 
-// Cached GLB asset state (loaded once, reused across placements & sessions)
-let dragonLoadPromise = null;
-let dragonAssetCache = null; // { scene, mixer, actions, activeAction, nativeHeight, baseScale }
+let activeModelConfig = { ...MODEL_CATALOG[DEFAULT_MODEL_ID], error: null };
+
+// Cached GLB asset state (loaded once per model URL, reused across sessions)
+let modelLoadPromise = null;
+let loadedModelKey = null;
+let modelAssetCache = null; // { scene, mixer, actions, activeAction, clipNames, nativeHeight, baseScale }
 
 // Three.js & WebXR runtime state
 let renderer = null;
@@ -62,7 +95,7 @@ let camera = null;
 let reticle = null;
 let reticleDot = null;
 let anchorGroup = null;
-let dragonRoot = null;
+let modelRoot = null;
 
 let xrSession = null;
 let hitTestSource = null;
@@ -70,9 +103,11 @@ let activeAnchor = null;
 let anchorsSupported = false;
 let hasDomOverlay = false;
 let cancelRequested = false;
+let isStopping = false;
 
 let isPlaced = false;
 let isDragging = false;
+let interactionMode = "rotate"; // "rotate" | "move"
 let pendingPlacementTap = false;
 let pendingReanchor = false;
 let anchorGeneration = 0;
@@ -91,9 +126,125 @@ const clock = new THREE.Clock();
 // Gesture tracking state
 const activePointers = new Map();
 let tapCandidate = null;
+let lastRotateX = 0;
 let dragOffset = new THREE.Vector3();
 let dragMoved = false;
-let twoFingerStart = null; // { dist, angle, scale, yaw }
+let twoFingerStart = null; // { dist, scale }
+
+function sanitizeRelativeAssetPath(raw, allowedExtensions) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 240) return null;
+  if (
+    /^(https?:|javascript:|data:|vbscript:|\/\/)/i.test(trimmed) ||
+    trimmed.includes("..") ||
+    trimmed.includes("\\")
+  ) {
+    return null;
+  }
+  const normalized = trimmed.startsWith("./") || trimmed.startsWith("/")
+    ? trimmed.replace(/^\/+/, "./")
+    : `./${trimmed}`;
+  const lower = normalized.split("?")[0].toLowerCase();
+  if (!allowedExtensions.some((ext) => lower.endsWith(ext))) {
+    return null;
+  }
+  return normalized;
+}
+
+function resolveModelFromQuery() {
+  const params = new URLSearchParams(window.location.search);
+  const modelParam = params.get("model");
+  const imageParam = params.get("image");
+  const nameParam = params.get("name");
+  const heightParam = params.get("height");
+
+  let config = { ...MODEL_CATALOG[DEFAULT_MODEL_ID], error: null };
+
+  if (modelParam) {
+    const trimmed = modelParam.trim();
+    if (MODEL_CATALOG[trimmed]) {
+      config = { ...MODEL_CATALOG[trimmed], error: null };
+    } else {
+      const safeModelPath = sanitizeRelativeAssetPath(trimmed, [".glb", ".gltf"]);
+      if (safeModelPath) {
+        const inferredName = safeModelPath
+          .split("/")
+          .pop()
+          .replace(/\.(glb|gltf)$/i, "")
+          .replace(/[-_]+/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+        config = {
+          id: safeModelPath,
+          name: inferredName || "3D Model",
+          description:
+            "Scan a table, desk, or floor with your camera, then tap the surface ring to anchor this 3D model in place.",
+          credit: null,
+          modelPath: safeModelPath,
+          imagePath: null,
+          targetHeight: DEFAULT_TARGET_HEIGHT_M,
+          error: null,
+        };
+      } else {
+        config.error = `Unknown or invalid model parameter "${trimmed}" in QR link.`;
+      }
+    }
+  }
+
+  if (nameParam && nameParam.trim()) {
+    config.name = nameParam.trim().slice(0, 60);
+  }
+
+  if (imageParam) {
+    const safeImagePath = sanitizeRelativeAssetPath(imageParam, [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".webp",
+      ".svg",
+    ]);
+    if (safeImagePath) {
+      config.imagePath = safeImagePath;
+    }
+  }
+
+  if (heightParam) {
+    const parsedHeight = parseFloat(heightParam);
+    if (Number.isFinite(parsedHeight) && parsedHeight >= 0.1 && parsedHeight <= 3.0) {
+      config.targetHeight = parsedHeight;
+    }
+  }
+
+  return config;
+}
+
+function applyLandingModelMetadata() {
+  const { name, description, credit, imagePath } = activeModelConfig;
+  document.title = `${name} AR`;
+  brandTitle.textContent = `${name} AR`;
+  heroTitle.textContent = `Place ${name} in your world`;
+  heroCopy.textContent = description;
+
+  const baseNote =
+    "No printed marker required. Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
+  permissionNote.textContent = credit ? `${baseNote} ${credit}` : baseNote;
+
+  if (imagePath) {
+    modelPreviewImg.alt = `${name} preview`;
+    modelPreviewImg.onload = () => {
+      modelPreviewImg.hidden = false;
+      defaultEmblem.hidden = true;
+    };
+    modelPreviewImg.onerror = () => {
+      modelPreviewImg.hidden = true;
+      defaultEmblem.hidden = false;
+    };
+    modelPreviewImg.src = imagePath;
+  } else {
+    modelPreviewImg.hidden = true;
+    defaultEmblem.hidden = false;
+  }
+}
 
 function setStatus(status, label) {
   statusPill.dataset.status = status;
@@ -104,11 +255,14 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, val));
 }
 
-function normalizeAngle(rad) {
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+function setInteractionMode(mode) {
+  interactionMode = mode === "move" ? "move" : "rotate";
+  modeRotateBtn.classList.toggle("is-active", interactionMode === "rotate");
+  modeMoveBtn.classList.toggle("is-active", interactionMode === "move");
+  gestureHint.textContent =
+    interactionMode === "rotate"
+      ? "Swipe with one finger to rotate, pinch with two to scale"
+      : "Drag with one finger to move, pinch with two to scale";
 }
 
 function createReticle() {
@@ -122,8 +276,7 @@ function createReticle() {
     transparent: true,
     opacity: 0.92,
   });
-  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  group.add(ringMesh);
+  group.add(new THREE.Mesh(ringGeo, ringMat));
 
   const dotGeo = new THREE.CircleGeometry(0.028, 32);
   dotGeo.rotateX(-Math.PI / 2);
@@ -162,8 +315,8 @@ function createReticle() {
   return group;
 }
 
-function createContactShadow() {
-  const shadowGeo = new THREE.CircleGeometry(0.95, 36);
+function createContactShadow(radius = 0.95) {
+  const shadowGeo = new THREE.CircleGeometry(radius, 36);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = new THREE.MeshBasicMaterial({
     color: 0x080707,
@@ -218,81 +371,132 @@ function ensureThreeInitialized() {
   anchorGroup.visible = false;
   scene.add(anchorGroup);
 
-  dragonRoot = new THREE.Group();
-  anchorGroup.add(dragonRoot);
+  modelRoot = new THREE.Group();
+  anchorGroup.add(modelRoot);
 
   window.addEventListener("resize", () => {
-    if (!renderer || renderer.xr.isPresenting) return;
+    if (!renderer || renderer.xr.isPresenting || arCanvasHost.hidden) return;
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 }
 
-function playDragonClip(clipName) {
+function renderAnimationButtons(clipNames) {
+  animationRow.replaceChildren();
+  if (!clipNames || clipNames.length === 0) {
+    animationRow.hidden = true;
+    return;
+  }
+
+  animationRow.hidden = false;
+  const preferredDefault = clipNames.includes("Idle") ? "Idle" : clipNames[0];
+  if (!clipNames.includes(currentClipName)) {
+    currentClipName = preferredDefault;
+  }
+
+  clipNames.forEach((name) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip-btn";
+    if (name === currentClipName) {
+      btn.classList.add("is-active");
+    }
+    btn.dataset.clip = name;
+    btn.textContent = name;
+    btn.addEventListener("click", () => {
+      playModelClip(name);
+      animationRow.querySelectorAll("[data-clip]").forEach((item) => {
+        item.classList.toggle("is-active", item === btn);
+      });
+    });
+    animationRow.appendChild(btn);
+  });
+}
+
+function playModelClip(clipName) {
   currentClipName = clipName;
-  if (!dragonAssetCache) return;
-  const { actions, activeAction } = dragonAssetCache;
-  const next =
-    actions[clipName] || actions.Idle || Object.values(actions)[0];
+  if (!modelAssetCache) return;
+  const { actions, activeAction, clipNames } = modelAssetCache;
+  if (!clipNames.length) return;
+  const next = actions[clipName] || actions.Idle || Object.values(actions)[0];
   if (!next || next === activeAction) return;
 
   next.reset().play();
   if (activeAction) {
     activeAction.crossFadeTo(next, 0.28, false);
   }
-  dragonAssetCache.activeAction = next;
+  modelAssetCache.activeAction = next;
 }
 
-async function ensureDragonLoaded() {
-  if (dragonAssetCache) return dragonAssetCache;
-  if (dragonLoadPromise) return dragonLoadPromise;
+async function ensureModelLoaded() {
+  const path = activeModelConfig.modelPath;
+  if (modelAssetCache && loadedModelKey === path) return modelAssetCache;
+  if (modelLoadPromise && loadedModelKey === path) return modelLoadPromise;
 
+  loadedModelKey = path;
   const loader = new GLTFLoader();
-  dragonLoadPromise = loader
-    .loadAsync(MODEL_PATH)
+  modelLoadPromise = loader
+    .loadAsync(path)
     .then((gltf) => {
       const modelScene = gltf.scene || gltf.scenes[0];
       modelScene.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(modelScene);
       const size = new THREE.Vector3();
       box.getSize(size);
-      const nativeHeight = size.y > 0.1 ? size.y : 3.8;
-      baseScale = INITIAL_MODEL_HEIGHT_M / nativeHeight;
 
-      const shadow = createContactShadow();
+      // Ground model cleanly at Y=0 if its base sits slightly above/below zero.
+      if (Math.abs(box.min.y) > 0.005) {
+        modelScene.position.y -= box.min.y;
+      }
+
+      const nativeHeight = size.y > 0.05 ? size.y : 1.0;
+      baseScale = (activeModelConfig.targetHeight || DEFAULT_TARGET_HEIGHT_M) / nativeHeight;
+
+      const footprintRadius = Math.max(size.x, size.z, 0.4) * 0.24;
+      const shadow = createContactShadow(footprintRadius);
+      shadow.position.y = box.min.y + 0.002;
       modelScene.add(shadow);
 
       const mixer = new THREE.AnimationMixer(modelScene);
       const actions = {};
+      const clipNames = [];
       (gltf.animations || []).forEach((clip) => {
+        if (!clip.name) return;
         actions[clip.name] = mixer.clipAction(clip);
+        clipNames.push(clip.name);
       });
 
-      dragonAssetCache = {
+      modelAssetCache = {
         scene: modelScene,
         mixer,
         actions,
         activeAction: null,
+        clipNames,
         nativeHeight,
         baseScale,
       };
 
-      playDragonClip(currentClipName);
-      return dragonAssetCache;
+      renderAnimationButtons(clipNames);
+      if (clipNames.length > 0) {
+        playModelClip(currentClipName);
+      }
+      return modelAssetCache;
     })
     .catch((err) => {
-      dragonLoadPromise = null;
+      modelLoadPromise = null;
+      loadedModelKey = null;
       throw err;
     });
 
-  return dragonLoadPromise;
+  return modelLoadPromise;
 }
 
-function attachDragonToRoot() {
-  if (!dragonAssetCache || !dragonRoot) return;
-  if (dragonAssetCache.scene.parent !== dragonRoot) {
-    dragonRoot.add(dragonAssetCache.scene);
+function attachModelToRoot() {
+  if (!modelAssetCache || !modelRoot) return;
+  if (modelAssetCache.scene.parent !== modelRoot) {
+    modelRoot.clear();
+    modelRoot.add(modelAssetCache.scene);
   }
 }
 
@@ -372,7 +576,7 @@ async function createAnchorFromPlacement(frame, referenceSpace, hit, position) {
 
   if (!newAnchor) return;
 
-  if (!isPlaced || !xrSession || myGen !== anchorGeneration) {
+  if (!isPlaced || !xrSession || isStopping || myGen !== anchorGeneration) {
     try {
       newAnchor.delete();
     } catch (_err) {
@@ -391,10 +595,10 @@ async function createAnchorFromPlacement(frame, referenceSpace, hit, position) {
   activeAnchor = newAnchor;
 }
 
-function placeDragonAtPosition(frame, referenceSpace, hit, worldPos) {
-  if (!dragonAssetCache || !anchorGroup || !dragonRoot) return;
+function placeModelAtPosition(frame, referenceSpace, hit, worldPos) {
+  if (!modelAssetCache || !anchorGroup || !modelRoot) return;
 
-  attachDragonToRoot();
+  attachModelToRoot();
 
   const activeCam = getActiveXRCamera();
   camWorldPos.setFromMatrixPosition(activeCam.matrixWorld);
@@ -403,7 +607,7 @@ function placeDragonAtPosition(frame, referenceSpace, hit, worldPos) {
     camWorldPos.z - worldPos.z
   );
 
-  baseScale = dragonAssetCache.baseScale;
+  baseScale = modelAssetCache.baseScale;
   modelScale = baseScale;
   modelYaw = initialYaw;
 
@@ -411,9 +615,9 @@ function placeDragonAtPosition(frame, referenceSpace, hit, worldPos) {
   anchorGroup.quaternion.identity();
   anchorGroup.visible = true;
 
-  dragonRoot.position.set(0, 0, 0);
-  dragonRoot.rotation.set(0, modelYaw, 0);
-  dragonRoot.scale.setScalar(modelScale);
+  modelRoot.position.set(0, 0, 0);
+  modelRoot.rotation.set(0, modelYaw, 0);
+  modelRoot.scale.setScalar(modelScale);
 
   initialPlacement = {
     position: worldPos.clone(),
@@ -422,11 +626,12 @@ function placeDragonAtPosition(frame, referenceSpace, hit, worldPos) {
   };
 
   isPlaced = true;
+  setInteractionMode("rotate");
   reticle.visible = false;
   surfaceHint.hidden = true;
   dragonControls.hidden = false;
-  playDragonClip(currentClipName);
-  setStatus("tracking", "Dragon anchored");
+  playModelClip(currentClipName);
+  setStatus("tracking", `${activeModelConfig.name} anchored`);
 
   if (anchorsSupported) {
     createAnchorFromPlacement(frame, referenceSpace, hit, worldPos);
@@ -456,8 +661,8 @@ function clearPlacementToScan() {
   setStatus("scanning", "Scanning surfaces…");
 }
 
-function resetPlacedDragon() {
-  if (!isPlaced || !initialPlacement || !anchorGroup || !dragonRoot) return;
+function resetPlacedModel() {
+  if (!isPlaced || !initialPlacement || !anchorGroup || !modelRoot) return;
 
   modelScale = initialPlacement.scale;
   modelYaw = initialPlacement.yaw;
@@ -465,19 +670,22 @@ function resetPlacedDragon() {
   anchorGroup.quaternion.identity();
   anchorGroup.visible = true;
 
-  dragonRoot.rotation.set(0, modelYaw, 0);
-  dragonRoot.scale.setScalar(modelScale);
+  modelRoot.rotation.set(0, modelYaw, 0);
+  modelRoot.scale.setScalar(modelScale);
+  setInteractionMode("rotate");
 
   if (anchorsSupported) {
     pendingReanchor = true;
   }
-  setStatus("tracking", "Dragon reset");
+  setStatus("tracking", `${activeModelConfig.name} reset`);
 }
 
 function renderXRFrame(timestamp, frame) {
+  if (document.hidden || !xrSession || isStopping) return;
+
   const delta = Math.min(clock.getDelta(), 0.1);
-  if (dragonAssetCache && isPlaced && anchorGroup && anchorGroup.visible) {
-    dragonAssetCache.mixer.update(delta);
+  if (modelAssetCache && isPlaced && anchorGroup && anchorGroup.visible) {
+    modelAssetCache.mixer.update(delta);
   }
 
   if (!frame || !renderer) return;
@@ -530,7 +738,7 @@ function renderXRFrame(timestamp, frame) {
       }
       lastValidHitPos = validHitPos;
       lastValidHitTime = timestamp;
-      surfaceHintText.textContent = "Tap the ring to place the dragon";
+      surfaceHintText.textContent = `Tap the ring to place ${activeModelConfig.name}`;
       setStatus("scanning", "Surface ready");
     } else {
       reticle.visible = false;
@@ -542,9 +750,9 @@ function renderXRFrame(timestamp, frame) {
     if (pendingPlacementTap) {
       pendingPlacementTap = false;
       if (validHit && validHitPos) {
-        placeDragonAtPosition(frame, referenceSpace, validHit, validHitPos);
+        placeModelAtPosition(frame, referenceSpace, validHit, validHitPos);
       } else if (lastValidHitPos && timestamp - lastValidHitTime < 300) {
-        placeDragonAtPosition(frame, referenceSpace, null, lastValidHitPos);
+        placeModelAtPosition(frame, referenceSpace, null, lastValidHitPos);
       }
     }
   } else {
@@ -565,7 +773,7 @@ function renderXRFrame(timestamp, frame) {
       if (tracked && !tracked.has(activeAnchor)) {
         // Keep anchor intact while temporarily outside ARCore tracking.
         anchorGroup.visible = false;
-        setStatus("scanning", "Relocalizing dragon…");
+        setStatus("scanning", "Relocalizing anchor…");
       } else {
         const anchorPose = frame.getPose(activeAnchor.anchorSpace, referenceSpace);
         if (anchorPose) {
@@ -576,15 +784,18 @@ function renderXRFrame(timestamp, frame) {
             anchorPose.transform.position.z
           );
           anchorGroup.quaternion.identity();
-          setStatus("tracking", "Dragon anchored");
+          setStatus("tracking", `${activeModelConfig.name} anchored`);
         } else {
           anchorGroup.visible = false;
-          setStatus("scanning", "Relocalizing dragon…");
+          setStatus("scanning", "Relocalizing anchor…");
         }
       }
     } else if (anchorGroup) {
       anchorGroup.visible = true;
-      setStatus("tracking", isDragging ? "Moving dragon" : "Dragon anchored");
+      setStatus(
+        "tracking",
+        isDragging ? `Moving ${activeModelConfig.name}` : `${activeModelConfig.name} anchored`
+      );
     }
   }
 
@@ -593,13 +804,24 @@ function renderXRFrame(timestamp, frame) {
 
 function enterArUI() {
   landingScreen.hidden = true;
+  arCanvasHost.hidden = false;
+  arCanvasHost.setAttribute("aria-hidden", "false");
   arHud.hidden = false;
   arHud.setAttribute("aria-hidden", "false");
-  arCanvasHost.setAttribute("aria-hidden", "false");
   errorOverlay.hidden = true;
   loadingOverlay.hidden = false;
   surfaceHint.hidden = true;
   dragonControls.hidden = true;
+}
+
+function forceChromiumReflowRecovery() {
+  window.requestAnimationFrame(() => {
+    const prevDisplay = document.body.style.display;
+    document.body.style.display = "none";
+    void document.body.offsetHeight;
+    document.body.style.display = prevDisplay;
+    window.dispatchEvent(new Event("resize"));
+  });
 }
 
 function exitArUI() {
@@ -609,8 +831,10 @@ function exitArUI() {
   surfaceHint.hidden = true;
   arHud.hidden = true;
   arHud.setAttribute("aria-hidden", "true");
+  arCanvasHost.hidden = true;
   arCanvasHost.setAttribute("aria-hidden", "true");
   landingScreen.hidden = false;
+  forceChromiumReflowRecovery();
   startBtn.focus();
 }
 
@@ -639,6 +863,7 @@ function cleanupSessionResources() {
   releaseAnchor();
   isPlaced = false;
   isDragging = false;
+  interactionMode = "rotate";
   pendingPlacementTap = false;
   pendingReanchor = false;
   lastValidHitPos = null;
@@ -653,29 +878,51 @@ function cleanupSessionResources() {
   }
 }
 
+function resetRendererAfterXR() {
+  if (!renderer) return;
+  renderer.xr.enabled = false;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.clear();
+}
+
 function onSessionEnded() {
   if (xrSession) {
     xrSession.removeEventListener("end", onSessionEnded);
     xrSession = null;
   }
   cleanupSessionResources();
+  resetRendererAfterXR();
+  isStopping = false;
   if (errorOverlay.hidden) {
     exitArUI();
   }
 }
 
 async function stopAR() {
+  if (isStopping) return;
+  isStopping = true;
   cancelRequested = true;
+
+  // Cancel XR hit-tests and anchors before ending session so Android Chrome tears down cleanly.
+  cleanupSessionResources();
+
   if (xrSession) {
     const session = xrSession;
     xrSession = null;
+    session.removeEventListener("end", onSessionEnded);
     try {
-      await session.end();
+      await Promise.race([
+        session.end(),
+        new Promise((resolve) => window.setTimeout(resolve, SESSION_END_TIMEOUT_MS)),
+      ]);
     } catch (_err) {
-      // Session already ended.
+      // Ignore session end errors.
     }
   }
-  cleanupSessionResources();
+
+  resetRendererAfterXR();
+  isStopping = false;
   exitArUI();
 }
 
@@ -709,7 +956,7 @@ function describeSessionError(err) {
 }
 
 async function onSessionStarted(session) {
-  if (cancelRequested) {
+  if (cancelRequested || isStopping) {
     try {
       await session.end();
     } catch (_err) {
@@ -722,6 +969,7 @@ async function onSessionStarted(session) {
   session.addEventListener("end", onSessionEnded);
 
   ensureThreeInitialized();
+  renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType("local");
   await renderer.xr.setSession(session);
 
@@ -742,16 +990,16 @@ async function onSessionStarted(session) {
     });
   }
 
-  if (!dragonAssetCache) {
-    loadingTitle.textContent = "Loading 3D dragon";
+  if (!modelAssetCache) {
+    loadingTitle.textContent = `Loading ${activeModelConfig.name}`;
     loadingDetail.textContent =
-      "Preparing the Fire Dragon model for surface placement…";
+      "Preparing the 3D model for horizontal surface placement…";
   }
 
-  await ensureDragonLoaded();
-  if (cancelRequested || xrSession !== session) return;
+  await ensureModelLoaded();
+  if (cancelRequested || isStopping || xrSession !== session) return;
 
-  attachDragonToRoot();
+  attachModelToRoot();
   clock.getDelta();
 
   loadingOverlay.hidden = true;
@@ -763,7 +1011,13 @@ async function onSessionStarted(session) {
 }
 
 function startAR() {
-  if (xrSession) return;
+  if (xrSession || isStopping) return;
+
+  if (activeModelConfig.error) {
+    enterArUI();
+    showErrorModal("Invalid QR model link", activeModelConfig.error);
+    return;
+  }
 
   if (!window.isSecureContext || !("xr" in navigator)) {
     enterArUI();
@@ -779,8 +1033,7 @@ function startAR() {
     "Allow camera access and AR services when prompted.";
   setStatus("scanning", "Starting AR…");
 
-  // Begin or reuse cached GLB download concurrently without losing click user gesture.
-  const modelPromise = ensureDragonLoaded().catch(() => null);
+  const modelPromise = ensureModelLoaded().catch(() => null);
 
   navigator.xr
     .requestSession("immersive-ar", {
@@ -800,7 +1053,7 @@ function startAR() {
           enterArUI();
           showErrorModal(
             "3D model failed to load",
-            "Could not load ./assets/fire-dragon.glb. Check your connection and tap Try again."
+            `Could not load ${activeModelConfig.modelPath}. Check your connection and tap Try again.`
           );
         }
         return;
@@ -814,16 +1067,14 @@ function startAR() {
     });
 }
 
-function initTwoFingerGesture() {
+function initTwoFingerPinch() {
   const pts = Array.from(activePointers.values());
   if (pts.length !== 2) return;
   const dx = pts[1].x - pts[0].x;
   const dy = pts[1].y - pts[0].y;
   twoFingerStart = {
     dist: Math.max(Math.hypot(dx, dy), 12),
-    angle: Math.atan2(dy, dx),
     scale: modelScale,
-    yaw: modelYaw,
   };
   isDragging = false;
 }
@@ -834,7 +1085,9 @@ function setupGestures() {
   });
 
   arHud.addEventListener("pointerdown", (event) => {
-    if (!xrSession || !loadingOverlay.hidden || !errorOverlay.hidden) return;
+    if (!xrSession || isStopping || !loadingOverlay.hidden || !errorOverlay.hidden) {
+      return;
+    }
     if (event.target.closest(".hud-interactive")) return;
 
     try {
@@ -863,21 +1116,25 @@ function setupGestures() {
       return;
     }
 
-    if (activePointers.size === 1 && anchorGroup) {
-      const hitPlane = raycastHorizontalPlane(
-        event.clientX,
-        event.clientY,
-        anchorGroup.position.y,
-        dragHitPoint
-      );
-      if (hitPlane) {
-        dragOffset.subVectors(anchorGroup.position, dragHitPoint);
-        dragOffset.y = 0;
-        isDragging = true;
-        dragMoved = false;
+    if (activePointers.size === 1) {
+      if (interactionMode === "rotate") {
+        lastRotateX = event.clientX;
+      } else if (anchorGroup) {
+        const hitPlane = raycastHorizontalPlane(
+          event.clientX,
+          event.clientY,
+          anchorGroup.position.y,
+          dragHitPoint
+        );
+        if (hitPlane) {
+          dragOffset.subVectors(anchorGroup.position, dragHitPoint);
+          dragOffset.y = 0;
+          isDragging = true;
+          dragMoved = false;
+        }
       }
     } else if (activePointers.size === 2) {
-      initTwoFingerGesture();
+      initTwoFingerPinch();
     }
   });
 
@@ -902,37 +1159,38 @@ function setupGestures() {
       return;
     }
 
-    if (activePointers.size === 1 && isDragging && anchorGroup) {
-      const hitPlane = raycastHorizontalPlane(
-        event.clientX,
-        event.clientY,
-        anchorGroup.position.y,
-        dragHitPoint
-      );
-      if (hitPlane) {
-        anchorGroup.position.x = dragHitPoint.x + dragOffset.x;
-        anchorGroup.position.z = dragHitPoint.z + dragOffset.z;
-        dragMoved = true;
+    if (activePointers.size === 1 && modelRoot) {
+      if (interactionMode === "rotate") {
+        const deltaX = event.clientX - lastRotateX;
+        lastRotateX = event.clientX;
+        modelYaw += deltaX * ROTATE_RAD_PER_PX;
+        modelRoot.rotation.y = modelYaw;
+      } else if (isDragging && anchorGroup) {
+        const hitPlane = raycastHorizontalPlane(
+          event.clientX,
+          event.clientY,
+          anchorGroup.position.y,
+          dragHitPoint
+        );
+        if (hitPlane) {
+          anchorGroup.position.x = dragHitPoint.x + dragOffset.x;
+          anchorGroup.position.z = dragHitPoint.z + dragOffset.z;
+          dragMoved = true;
+        }
       }
-    } else if (activePointers.size === 2 && twoFingerStart && dragonRoot) {
+    } else if (activePointers.size === 2 && twoFingerStart && modelRoot) {
       const pts = Array.from(activePointers.values());
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
       const dist = Math.max(Math.hypot(dx, dy), 12);
-      const angle = Math.atan2(dy, dx);
 
       const nextScale = clamp(
         twoFingerStart.scale * (dist / twoFingerStart.dist),
         baseScale * MIN_SCALE_FACTOR,
         baseScale * MAX_SCALE_FACTOR
       );
-      const deltaAngle = normalizeAngle(angle - twoFingerStart.angle);
-      const nextYaw = twoFingerStart.yaw - deltaAngle;
-
       modelScale = nextScale;
-      modelYaw = nextYaw;
-      dragonRoot.scale.setScalar(modelScale);
-      dragonRoot.rotation.y = modelYaw;
+      modelRoot.scale.setScalar(modelScale);
     }
   });
 
@@ -973,19 +1231,23 @@ function setupGestures() {
     if (activePointers.size === 0) {
       isDragging = false;
       dragMoved = false;
-    } else if (activePointers.size === 1 && anchorGroup) {
+    } else if (activePointers.size === 1) {
       const [remaining] = Array.from(activePointers.values());
-      const hitPlane = raycastHorizontalPlane(
-        remaining.x,
-        remaining.y,
-        anchorGroup.position.y,
-        dragHitPoint
-      );
-      if (hitPlane) {
-        dragOffset.subVectors(anchorGroup.position, dragHitPoint);
-        dragOffset.y = 0;
-        isDragging = true;
-        dragMoved = false;
+      if (interactionMode === "rotate") {
+        lastRotateX = remaining.x;
+      } else if (anchorGroup) {
+        const hitPlane = raycastHorizontalPlane(
+          remaining.x,
+          remaining.y,
+          anchorGroup.position.y,
+          dragHitPoint
+        );
+        if (hitPlane) {
+          dragOffset.subVectors(anchorGroup.position, dragHitPoint);
+          dragOffset.y = 0;
+          isDragging = true;
+          dragMoved = false;
+        }
       }
     }
   };
@@ -995,19 +1257,9 @@ function setupGestures() {
 }
 
 function setupControls() {
-  const clipButtons = dragonControls.querySelectorAll("[data-clip]");
-  clipButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const clip = btn.dataset.clip;
-      if (!clip) return;
-      playDragonClip(clip);
-      clipButtons.forEach((item) =>
-        item.classList.toggle("is-active", item === btn)
-      );
-    });
-  });
-
-  resetBtn.addEventListener("click", resetPlacedDragon);
+  modeRotateBtn.addEventListener("click", () => setInteractionMode("rotate"));
+  modeMoveBtn.addEventListener("click", () => setInteractionMode("move"));
+  resetBtn.addEventListener("click", resetPlacedModel);
   repositionBtn.addEventListener("click", clearPlacementToScan);
 
   startBtn.addEventListener("click", startAR);
@@ -1018,6 +1270,14 @@ function setupControls() {
 }
 
 async function checkWebXRSupport() {
+  if (activeModelConfig.error) {
+    contextWarning.textContent = activeModelConfig.error;
+    contextWarning.hidden = false;
+    startBtn.textContent = "Invalid QR link";
+    startBtn.disabled = true;
+    return;
+  }
+
   if (!window.isSecureContext) {
     contextWarning.textContent =
       "WebXR requires HTTPS. Open this page via your HTTPS GitHub Pages link on Android Chrome.";
@@ -1050,8 +1310,7 @@ async function checkWebXRSupport() {
     startBtn.disabled = false;
     startBtn.textContent = "Start AR";
 
-    // Preload fire-dragon.glb once in the background so placement is instant.
-    ensureDragonLoaded().catch(() => {});
+    ensureModelLoaded().catch(() => {});
   } catch (_err) {
     contextWarning.textContent =
       "Could not verify WebXR support in this browser. Open this link in Google Chrome on Android.";
@@ -1062,6 +1321,8 @@ async function checkWebXRSupport() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  activeModelConfig = resolveModelFromQuery();
+  applyLandingModelMetadata();
   setupControls();
   setupGestures();
   checkWebXRSupport();
