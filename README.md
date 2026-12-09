@@ -1,6 +1,6 @@
-# Fire Dragon WebAR Demo
+# Fire Dragon Plane-Based WebAR
 
-A static WebAR image-tracking experience built with [MindAR.js](https://hiukim.github.io/mind-ar-js-doc/) and [A-Frame](https://aframe.io/), summoning an animated 3D **Fire Dragon** (`fire-dragon.glb`) at large scale above MindAR target index `0` (`targets.mind`).
+A marker-free, plane-based WebAR experience built with **Three.js** and the **WebXR Device API** (`immersive-ar`, `hit-test`, `anchors`, and `dom-overlay`). Scan a QR code to open the site, detect real horizontal surfaces (tables, desks, floors), tap the placement ring to anchor the animated **Fire Dragon** (`fire-dragon.glb`) in world space, and interact with pinch-to-scale, drag-to-move, two-finger rotation, and **Reset**.
 
 ## Project Structure
 
@@ -10,7 +10,6 @@ ar-marker-demo/
 ├── style.css
 ├── app.js
 ├── assets/
-│   ├── targets.mind
 │   └── fire-dragon.glb
 ├── .github/
 │   └── workflows/
@@ -18,27 +17,23 @@ ar-marker-demo/
 └── README.md
 ```
 
-## Key Tracking, Orientation & Framing Improvements
+## Capabilities
 
-- **Camera resolution, continuous focus & framing**: Requests orientation-matched HD rear-camera capture (`960×1280` portrait / `1280×960` landscape with `aspectRatio` matching the viewport), enables continuous autofocus (`focusMode: "continuous"`) and auto-exposure when supported, synchronizes A-Frame canvas `resize()` and MindAR `_resize()` projection updates across viewport/address-bar shifts, and restarts cleanly if the video stream flips orientation.
-- **MindAR stability tuning**: Configured with `warmupTolerance: 2`, `missTolerance: 12`, `filterMinCF: 0.0003`, and `filterBeta: 1000` to acquire the marker cleanly and prevent premature `targetLost` flicker when moving slightly farther back.
-- **Correct GLB orientation & independent scaling**: `fire-dragon.glb` uses glTF Y-up (`0..3.797`) and +Z-forward (`-5.617..+2.563`). `#dragon-anchor` defaults to **Table** (`position="0 0 0.05"`, `rotation="90 0 0"`) so the dragon stands upright off a flat table marker facing the viewer, with an **Upright** (`0 0 0`) toggle for vertically held/screen markers and without rotating `<a-camera>` or `<a-scene>`. Scale is computed from the GLB's `THREE.Box3` height independently of marker dimensions (`Big` default `1.8`, `Fit` `1.0`, `Giant` `2.7`).
-- **Live skeletal animations**: Custom `dragon-animator` component drives `THREE.AnimationMixer` across `Idle`, `Fly`, `Roar`, `Attack`, and `Walk`.
+- **Marker-free horizontal plane detection**: Uses WebXR `hit-test` filtered by surface normal (`normal.y >= 0.88`) so the placement reticle appears only on flat horizontal surfaces (floors, tables, desks) and ignores walls.
+- **Tap-to-place & world anchoring**: Tapping the visible placement indicator anchors the Fire Dragon at that exact real-world position using WebXR `XRAnchor` (`hit.createAnchor()` / `frame.createAnchor()`) when supported, or world `local` reference space otherwise. Moving away hides the model naturally outside the camera view and returning reveals it anchored in place.
+- **Temporary tracking loss resilience**: Brief tracking interruptions pause pose updates without deleting the placed dragon or its anchor.
+- **Touch gestures & animations**:
+  - **One-finger drag**: Reposition across the horizontal surface plane and re-anchor at the new spot.
+  - **Two-finger pinch**: Scale smoothly up and down.
+  - **Two-finger twist**: Rotate around the vertical Y axis.
+  - **Reset / New spot**: Restore original placement size, rotation, and position, or clear placement to scan another surface.
+  - **Live skeletal animations**: Switch between `Idle`, `Fly`, `Roar`, `Attack`, and `Walk` via `THREE.AnimationMixer`.
+- **Feature detection & asset reuse**: Verifies HTTPS, `navigator.xr`, and `isSessionSupported("immersive-ar")` upfront without falling back to marker tracking, and loads `assets/fire-dragon.glb` once per session.
 
-## Recommended Marker Size & Feature Guidance
+## Device Requirements & Testing
 
-- **Recommended physical marker size**: Print the square marker at **16 cm × 16 cm to 20 cm × 20 cm** (`~6.5–8 in` square) on **matte non-glossy paper** so MindAR's smaller pyramid levels remain sharp at **40–100 cm** viewing distance.
-- **Feature distribution in `assets/targets.mind`**:
-  - `trackingData[1]` (`128×128`) contains 31 tracking points distributed across the 3×3 grid (`~29%` center, with points on the inner dragon silhouette as well as borders).
-  - Because the current marker uses solid black-and-white shapes with four symmetric corner L-brackets and open white margins, coarse matching levels (`L8`–`L11`, `200px`–`100px`) drop to 34–73 features. If you recompile a custom marker in the future, adding varied asymmetric grayscale/color texture across the interior and avoiding identical corner brackets will further extend long-range detection.
-
-## Testing with the Printed Marker
-
-1. Open the deployed HTTPS GitHub Pages URL in **Chrome on Android**.
-2. Display or print the marker image (`targets.mind` target `0`) at ~16–20 cm without glare.
-3. Tap **Start AR** and grant rear-camera permission when Chrome prompts.
-4. Hold your phone 35–80 cm in front of the marker; once detected, use the bottom controls to switch between **Idle**, **Fly**, **Roar**, **Attack**, **Walk**, size (**Fit / Big / Giant**), and placement (**Upright / Table**).
-5. Tap **Stop AR** to stop the camera stream and return to the landing screen.
+- **Supported browser**: Google Chrome on an ARCore-compatible Android device (with **Google Play Services for AR** installed) over **HTTPS** (e.g., GitHub Pages).
+- Open the site via QR code or browser, tap **Start AR**, allow camera permission, sweep slowly across a well-lit textured horizontal table or floor until the amber ring appears, then tap to place the Fire Dragon.
 
 ## Credits
 
@@ -46,4 +41,4 @@ ar-marker-demo/
 
 ## Deployment
 
-Pushing to `main` triggers `.github/workflows/deploy.yml`, deploying static assets to **GitHub Pages** via GitHub Actions.
+Pushing to `main` triggers `.github/workflows/deploy.yml`, publishing the static site directly to **GitHub Pages**.

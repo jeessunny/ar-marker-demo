@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#121011" />
     <meta
       name="description"
-      content="WebAR marker demo summoning an animated 3D Fire Dragon above a printed MindAR marker."
+      content="Plane-based WebAR experience using WebXR Hit-Test, Anchors, and Three.js to place an animated 3D Fire Dragon on horizontal surfaces."
     />
     <title>Fire Dragon AR</title>
 
@@ -20,11 +20,17 @@
       rel="stylesheet"
     />
 
-    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
 
     <link rel="stylesheet" href="./style.css" />
-    <script defer src="./app.js"></script>
+    <script type="module" src="./app.js"></script>
   </head>
   <body>
     <main id="landing-screen" class="landing-screen">
@@ -36,7 +42,7 @@
             <span class="brand-crest" aria-hidden="true"></span>
             <span class="brand-name">Fire Dragon AR</span>
           </div>
-          <span class="scale-tag">Full-scale spawn</span>
+          <span class="scale-tag">Plane AR</span>
         </header>
 
         <section class="hero-block" aria-labelledby="hero-title">
@@ -56,24 +62,36 @@
                 opacity="0.45"
               />
 
-              <!-- Printed marker sheet below dragon -->
-              <polygon
-                points="68,166 140,142 212,166 140,190"
+              <!-- Horizontal surface detection ring -->
+              <ellipse
+                cx="140"
+                cy="166"
+                rx="78"
+                ry="22"
                 fill="#181413"
                 stroke="#F4EFEA"
-                stroke-opacity="0.5"
-                stroke-width="1.4"
-                stroke-linejoin="round"
+                stroke-opacity="0.35"
+                stroke-width="1.3"
               />
-              <polygon
-                points="90,166 140,150 190,166 140,182"
+              <ellipse
+                cx="140"
+                cy="166"
+                rx="52"
+                ry="14"
                 stroke="#E28B3B"
-                stroke-width="1.2"
-                stroke-dasharray="4 3"
-                stroke-linejoin="round"
+                stroke-width="1.6"
+                stroke-dasharray="5 4"
+              />
+              <ellipse
+                cx="140"
+                cy="166"
+                rx="10"
+                ry="3.5"
+                fill="#E28B3B"
+                fill-opacity="0.8"
               />
 
-              <!-- Dragon swept wings extending wide past the marker -->
+              <!-- Dragon swept wings -->
               <path
                 d="M126 98 L82 48 L36 62 L52 94 L30 112 L74 114 L98 122 Z"
                 fill="#5A2518"
@@ -129,7 +147,7 @@
               <circle cx="135" cy="58" r="2.1" fill="#FFB84D" />
               <circle cx="145" cy="58" r="2.1" fill="#FFB84D" />
 
-              <!-- Anchored stance claws on marker -->
+              <!-- Anchored stance claws on horizontal surface -->
               <path
                 d="M122 152 L114 164 M126 152 L124 166 M158 152 L166 164 M154 152 L156 166"
                 stroke="#E28B3B"
@@ -147,18 +165,15 @@
           </div>
 
           <h1 id="hero-title" class="hero-title">
-            Summon the Fire Dragon in your space
+            Place the Fire Dragon in your world
           </h1>
           <p class="hero-copy">
-            Point your rear camera at the printed marker to unleash the full-size
-            animated dragon towering directly above it.
+            Scan a table, desk, or floor with your camera, then tap the surface
+            ring to anchor the animated 3D dragon in place.
           </p>
         </section>
 
-        <div id="context-warning" class="context-warning" hidden role="alert">
-          Camera access requires HTTPS. Open this page via your HTTPS GitHub
-          Pages link on mobile.
-        </div>
+        <div id="context-warning" class="context-warning" hidden role="alert"></div>
 
         <footer class="action-block">
           <button
@@ -167,110 +182,46 @@
             type="button"
             disabled
           >
-            Preparing viewer…
+            Checking WebXR support…
           </button>
           <p class="permission-note">
-            For best detection range, print the marker at 16–20 cm on matte
-            paper. Camera access starts only after tapping Start AR. Model by
-            vinish.dev (CC BY 4.0).
+            No printed marker required. Requires Google Chrome with WebXR &amp;
+            ARCore on Android over HTTPS. Model by vinish.dev (CC BY 4.0).
           </p>
         </footer>
       </div>
     </main>
 
-    <div id="ar-container" class="ar-container" aria-hidden="true">
-      <a-scene
-        id="ar-scene"
-        mindar-image="imageTargetSrc: ./assets/targets.mind; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0003; filterBeta: 1000; warmupTolerance: 2; missTolerance: 12;"
-        embedded
-        color-space="sRGB"
-        renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true;"
-        vr-mode-ui="enabled: false"
-        device-orientation-permission-ui="enabled: false"
-      >
-        <a-assets timeout="12000">
-          <a-asset-item
-            id="dragon-asset"
-            src="./assets/fire-dragon.glb"
-          ></a-asset-item>
-        </a-assets>
-
-        <a-light
-          type="hemisphere"
-          color="#ffffff"
-          ground-color="#4a3a2f"
-          intensity="1.35"
-        ></a-light>
-        <a-light
-          type="directional"
-          color="#fff6ea"
-          intensity="2.0"
-          position="2 4 3"
-        ></a-light>
-        <a-light
-          type="directional"
-          color="#ffd9b3"
-          intensity="1.05"
-          position="-2.5 2 -2"
-        ></a-light>
-
-        <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
-
-        <a-entity id="marker-target" mindar-image-target="targetIndex: 0">
-          <a-entity
-            id="dragon-anchor"
-            position="0 0 0.05"
-            rotation="90 0 0"
-          >
-            <a-gltf-model
-              id="dragon-model"
-              src="#dragon-asset"
-              position="0 0 0"
-              rotation="0 0 0"
-              scale="0.48 0.48 0.48"
-              dragon-animator="clip: Idle; targetHeight: 1.8"
-              visible="false"
-            ></a-gltf-model>
-          </a-entity>
-        </a-entity>
-      </a-scene>
-    </div>
+    <div id="ar-canvas-host" class="ar-canvas-host" aria-hidden="true"></div>
 
     <div id="ar-hud" class="ar-hud" hidden aria-hidden="true">
       <header class="hud-top">
-        <div id="status-pill" class="status-pill" data-status="starting">
+        <div id="status-pill" class="status-pill hud-interactive" data-status="scanning">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="status-text">Starting camera…</span>
+          <span id="status-text">Scanning surfaces…</span>
         </div>
 
-        <button id="stop-ar-btn" class="btn-stop" type="button">
+        <button id="stop-ar-btn" class="btn-stop hud-interactive" type="button">
           Stop AR
         </button>
       </header>
 
-      <div
-        id="scanning-indicator"
-        class="scanning-indicator"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="reticle-box" aria-hidden="true">
-          <span class="corner tl"></span>
-          <span class="corner tr"></span>
-          <span class="corner bl"></span>
-          <span class="corner br"></span>
-        </div>
-        <p class="scanning-caption">
-          Aim rear camera at the printed marker
+      <div id="surface-hint" class="surface-hint" role="status" aria-live="polite">
+        <p id="surface-hint-text" class="surface-hint-text">
+          Move your phone slowly over a flat table or floor
         </p>
       </div>
 
       <section
         id="dragon-controls"
-        class="dragon-controls"
+        class="dragon-controls hud-interactive"
         hidden
-        aria-label="Dragon animation, scale, and placement controls"
+        aria-label="Dragon animation and placement controls"
       >
+        <p class="gesture-hint">
+          Drag to move, pinch to scale, twist with two fingers to rotate
+        </p>
+
         <div class="control-row" role="group" aria-label="Dragon animation">
           <button
             class="chip-btn is-active"
@@ -293,40 +244,22 @@
           </button>
         </div>
 
-        <div class="control-row" role="group" aria-label="Dragon size and placement">
-          <button class="chip-btn" type="button" data-height="1.0">
-            Fit
+        <div class="control-row" role="group" aria-label="Placement actions">
+          <button id="reset-ar-btn" class="chip-btn chip-action" type="button">
+            Reset
           </button>
-          <button
-            class="chip-btn is-active"
-            type="button"
-            data-height="1.8"
-          >
-            Big
-          </button>
-          <button class="chip-btn" type="button" data-height="2.7">
-            Giant
-          </button>
-          <span class="control-divider" aria-hidden="true"></span>
-          <button
-            class="chip-btn is-active"
-            type="button"
-            data-pose="tabletop"
-          >
-            Table
-          </button>
-          <button class="chip-btn" type="button" data-pose="upright">
-            Upright
+          <button id="reposition-ar-btn" class="chip-btn" type="button">
+            New spot
           </button>
         </div>
       </section>
 
-      <div id="loading-overlay" class="modal-backdrop" hidden>
+      <div id="loading-overlay" class="modal-backdrop hud-interactive" hidden>
         <div class="modal-card" role="status" aria-live="polite">
           <div class="spinner" aria-hidden="true"></div>
-          <h2 id="loading-title" class="modal-title">Starting camera</h2>
+          <h2 id="loading-title" class="modal-title">Starting WebXR</h2>
           <p id="loading-detail" class="modal-text">
-            Allow rear camera access when prompted to begin marker scanning.
+            Allow camera access and AR services when prompted.
           </p>
           <button id="cancel-start-btn" class="btn-secondary" type="button">
             Cancel
@@ -334,9 +267,9 @@
         </div>
       </div>
 
-      <div id="error-overlay" class="modal-backdrop" hidden>
+      <div id="error-overlay" class="modal-backdrop hud-interactive" hidden>
         <div class="modal-card" role="alertdialog" aria-labelledby="error-title">
-          <h2 id="error-title" class="modal-title">Camera unavailable</h2>
+          <h2 id="error-title" class="modal-title">WebXR AR unavailable</h2>
           <p id="error-detail" class="modal-text"></p>
           <div class="modal-actions">
             <button id="retry-ar-btn" class="btn-primary" type="button">

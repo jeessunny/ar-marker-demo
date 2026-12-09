@@ -1,776 +1,1068 @@
-(() => {
-  "use strict";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-  const MARKER_PATH = "./assets/targets.mind";
-  const MODEL_PATH = "./assets/fire-dragon.glb";
-  const DEFAULT_TARGET_HEIGHT = 1.8;
-  const START_TIMEOUT_MS = 25000;
+const MODEL_PATH = "./assets/fire-dragon.glb";
+const INITIAL_MODEL_HEIGHT_M = 0.45;
+const MIN_SCALE_FACTOR = 0.25;
+const MAX_SCALE_FACTOR = 6.0;
+const HORIZONTAL_NORMAL_MIN_Y = 0.88;
+const DRAG_MIN_DIST_M = 0.25;
+const DRAG_MAX_DIST_M = 6.0;
+const TAP_MAX_MOVE_PX = 14;
+const TAP_MAX_DURATION_MS = 450;
 
-  const PLACEMENT_PRESETS = {
-    upright: { position: "0 -0.4 0.12", rotation: "0 0 0" },
-    tabletop: { position: "0 0 0.05", rotation: "90 0 0" },
+const UP = new THREE.Vector3(0, 1, 0);
+const tempPos = new THREE.Vector3();
+const tempQuat = new THREE.Quaternion();
+const tempScale = new THREE.Vector3();
+const surfaceNormal = new THREE.Vector3();
+const hitMatrix = new THREE.Matrix4();
+const dragPlane = new THREE.Plane();
+const dragHitPoint = new THREE.Vector3();
+const camWorldPos = new THREE.Vector3();
+const offsetVec = new THREE.Vector3();
+const ndcPointer = new THREE.Vector2();
+const raycaster = new THREE.Raycaster();
+
+// DOM references
+const landingScreen = document.getElementById("landing-screen");
+const contextWarning = document.getElementById("context-warning");
+const startBtn = document.getElementById("start-ar-btn");
+const arCanvasHost = document.getElementById("ar-canvas-host");
+
+const arHud = document.getElementById("ar-hud");
+const statusPill = document.getElementById("status-pill");
+const statusText = document.getElementById("status-text");
+const stopBtn = document.getElementById("stop-ar-btn");
+const surfaceHint = document.getElementById("surface-hint");
+const surfaceHintText = document.getElementById("surface-hint-text");
+const dragonControls = document.getElementById("dragon-controls");
+const resetBtn = document.getElementById("reset-ar-btn");
+const repositionBtn = document.getElementById("reposition-ar-btn");
+
+const loadingOverlay = document.getElementById("loading-overlay");
+const loadingTitle = document.getElementById("loading-title");
+const loadingDetail = document.getElementById("loading-detail");
+const cancelStartBtn = document.getElementById("cancel-start-btn");
+
+const errorOverlay = document.getElementById("error-overlay");
+const errorTitle = document.getElementById("error-title");
+const errorDetail = document.getElementById("error-detail");
+const retryBtn = document.getElementById("retry-ar-btn");
+const backBtn = document.getElementById("back-landing-btn");
+
+// Cached GLB asset state (loaded once, reused across placements & sessions)
+let dragonLoadPromise = null;
+let dragonAssetCache = null; // { scene, mixer, actions, activeAction, nativeHeight, baseScale }
+
+// Three.js & WebXR runtime state
+let renderer = null;
+let scene = null;
+let camera = null;
+let reticle = null;
+let reticleDot = null;
+let anchorGroup = null;
+let dragonRoot = null;
+
+let xrSession = null;
+let hitTestSource = null;
+let activeAnchor = null;
+let anchorsSupported = false;
+let hasDomOverlay = false;
+let cancelRequested = false;
+
+let isPlaced = false;
+let isDragging = false;
+let pendingPlacementTap = false;
+let pendingReanchor = false;
+let anchorGeneration = 0;
+
+let lastValidHitPos = null;
+let lastValidHitTime = 0;
+
+let baseScale = 0.12;
+let modelScale = 0.12;
+let modelYaw = 0;
+let currentClipName = "Idle";
+let initialPlacement = null; // { position: THREE.Vector3, yaw: number, scale: number }
+
+const clock = new THREE.Clock();
+
+// Gesture tracking state
+const activePointers = new Map();
+let tapCandidate = null;
+let dragOffset = new THREE.Vector3();
+let dragMoved = false;
+let twoFingerStart = null; // { dist, angle, scale, yaw }
+
+function setStatus(status, label) {
+  statusPill.dataset.status = status;
+  statusText.textContent = label;
+}
+
+function clamp(val, min, max) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function normalizeAngle(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function createReticle() {
+  const group = new THREE.Group();
+
+  const ringGeo = new THREE.RingGeometry(0.12, 0.155, 48);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xe28b3b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+  group.add(ringMesh);
+
+  const dotGeo = new THREE.CircleGeometry(0.028, 32);
+  dotGeo.rotateX(-Math.PI / 2);
+  const dotMat = new THREE.MeshBasicMaterial({
+    color: 0xf4efea,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.95,
+  });
+  reticleDot = new THREE.Mesh(dotGeo, dotMat);
+  reticleDot.position.y = 0.001;
+  group.add(reticleDot);
+
+  const tickGeo = new THREE.PlaneGeometry(0.014, 0.042);
+  tickGeo.rotateX(-Math.PI / 2);
+  const tickMat = new THREE.MeshBasicMaterial({
+    color: 0xe28b3b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const offsets = [
+    [0, 0.185, 0],
+    [0, -0.185, 0],
+    [0.185, 0, Math.PI / 2],
+    [-0.185, 0, Math.PI / 2],
+  ];
+  offsets.forEach(([x, z, rotY]) => {
+    const tick = new THREE.Mesh(tickGeo, tickMat);
+    tick.position.set(x, 0.001, z);
+    tick.rotation.y = rotY;
+    group.add(tick);
+  });
+
+  group.visible = false;
+  return group;
+}
+
+function createContactShadow() {
+  const shadowGeo = new THREE.CircleGeometry(0.95, 36);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x080707,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+  shadow.position.y = 0.002;
+  return shadow;
+}
+
+function ensureThreeInitialized() {
+  if (renderer) return;
+
+  renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    powerPreference: "high-performance",
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  renderer.xr.setReferenceSpaceType("local");
+
+  arCanvasHost.appendChild(renderer.domElement);
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(
+    70,
+    window.innerWidth / window.innerHeight,
+    0.02,
+    30
+  );
+
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x4a3a2f, 1.45);
+  scene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xfff6ea, 2.1);
+  keyLight.position.set(2, 4, 3);
+  scene.add(keyLight);
+
+  const fillLight = new THREE.DirectionalLight(0xffd9b3, 1.05);
+  fillLight.position.set(-2.5, 2, -2);
+  scene.add(fillLight);
+
+  reticle = createReticle();
+  scene.add(reticle);
+
+  anchorGroup = new THREE.Group();
+  anchorGroup.visible = false;
+  scene.add(anchorGroup);
+
+  dragonRoot = new THREE.Group();
+  anchorGroup.add(dragonRoot);
+
+  window.addEventListener("resize", () => {
+    if (!renderer || renderer.xr.isPresenting) return;
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+function playDragonClip(clipName) {
+  currentClipName = clipName;
+  if (!dragonAssetCache) return;
+  const { actions, activeAction } = dragonAssetCache;
+  const next =
+    actions[clipName] || actions.Idle || Object.values(actions)[0];
+  if (!next || next === activeAction) return;
+
+  next.reset().play();
+  if (activeAction) {
+    activeAction.crossFadeTo(next, 0.28, false);
+  }
+  dragonAssetCache.activeAction = next;
+}
+
+async function ensureDragonLoaded() {
+  if (dragonAssetCache) return dragonAssetCache;
+  if (dragonLoadPromise) return dragonLoadPromise;
+
+  const loader = new GLTFLoader();
+  dragonLoadPromise = loader
+    .loadAsync(MODEL_PATH)
+    .then((gltf) => {
+      const modelScene = gltf.scene || gltf.scenes[0];
+      modelScene.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(modelScene);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const nativeHeight = size.y > 0.1 ? size.y : 3.8;
+      baseScale = INITIAL_MODEL_HEIGHT_M / nativeHeight;
+
+      const shadow = createContactShadow();
+      modelScene.add(shadow);
+
+      const mixer = new THREE.AnimationMixer(modelScene);
+      const actions = {};
+      (gltf.animations || []).forEach((clip) => {
+        actions[clip.name] = mixer.clipAction(clip);
+      });
+
+      dragonAssetCache = {
+        scene: modelScene,
+        mixer,
+        actions,
+        activeAction: null,
+        nativeHeight,
+        baseScale,
+      };
+
+      playDragonClip(currentClipName);
+      return dragonAssetCache;
+    })
+    .catch((err) => {
+      dragonLoadPromise = null;
+      throw err;
+    });
+
+  return dragonLoadPromise;
+}
+
+function attachDragonToRoot() {
+  if (!dragonAssetCache || !dragonRoot) return;
+  if (dragonAssetCache.scene.parent !== dragonRoot) {
+    dragonRoot.add(dragonAssetCache.scene);
+  }
+}
+
+function releaseAnchor() {
+  anchorGeneration += 1;
+  if (activeAnchor) {
+    try {
+      activeAnchor.delete();
+    } catch (_err) {
+      // Ignore anchor deletion errors during cleanup.
+    }
+    activeAnchor = null;
+  }
+}
+
+function getActiveXRCamera() {
+  if (!renderer) return camera;
+  if (renderer.xr.isPresenting) {
+    const xrCam = renderer.xr.getCamera();
+    const viewCam =
+      xrCam.isArrayCamera && xrCam.cameras.length > 0 ? xrCam.cameras[0] : xrCam;
+    viewCam.matrixWorld.copy(viewCam.matrix);
+    return viewCam;
+  }
+  return camera;
+}
+
+function raycastHorizontalPlane(clientX, clientY, planeY, outVec) {
+  const activeCam = getActiveXRCamera();
+  ndcPointer.set(
+    (clientX / window.innerWidth) * 2 - 1,
+    -(clientY / window.innerHeight) * 2 + 1
+  );
+  raycaster.setFromCamera(ndcPointer, activeCam);
+  dragPlane.set(UP, -planeY);
+  const hit = raycaster.ray.intersectPlane(dragPlane, outVec);
+  if (!hit) return false;
+
+  camWorldPos.setFromMatrixPosition(activeCam.matrixWorld);
+  offsetVec.subVectors(outVec, camWorldPos);
+  offsetVec.y = 0;
+  const dist = offsetVec.length();
+  if (dist < DRAG_MIN_DIST_M) {
+    if (dist > 0.001) {
+      offsetVec.multiplyScalar(DRAG_MIN_DIST_M / dist);
+      outVec.x = camWorldPos.x + offsetVec.x;
+      outVec.z = camWorldPos.z + offsetVec.z;
+    }
+  } else if (dist > DRAG_MAX_DIST_M) {
+    offsetVec.multiplyScalar(DRAG_MAX_DIST_M / dist);
+    outVec.x = camWorldPos.x + offsetVec.x;
+    outVec.z = camWorldPos.z + offsetVec.z;
+  }
+
+  return true;
+}
+
+async function createAnchorFromPlacement(frame, referenceSpace, hit, position) {
+  const myGen = ++anchorGeneration;
+  let newAnchor = null;
+
+  try {
+    if (hit && typeof hit.createAnchor === "function") {
+      newAnchor = await hit.createAnchor();
+    } else if (frame && typeof frame.createAnchor === "function") {
+      const xf = new XRRigidTransform({
+        x: position.x,
+        y: position.y,
+        z: position.z,
+        w: 1,
+      });
+      newAnchor = await frame.createAnchor(xf, referenceSpace);
+    }
+  } catch (_err) {
+    newAnchor = null;
+  }
+
+  if (!newAnchor) return;
+
+  if (!isPlaced || !xrSession || myGen !== anchorGeneration) {
+    try {
+      newAnchor.delete();
+    } catch (_err) {
+      // Ignore stale anchor cleanup.
+    }
+    return;
+  }
+
+  if (activeAnchor && activeAnchor !== newAnchor) {
+    try {
+      activeAnchor.delete();
+    } catch (_err) {
+      // Ignore old anchor cleanup.
+    }
+  }
+  activeAnchor = newAnchor;
+}
+
+function placeDragonAtPosition(frame, referenceSpace, hit, worldPos) {
+  if (!dragonAssetCache || !anchorGroup || !dragonRoot) return;
+
+  attachDragonToRoot();
+
+  const activeCam = getActiveXRCamera();
+  camWorldPos.setFromMatrixPosition(activeCam.matrixWorld);
+  const initialYaw = Math.atan2(
+    camWorldPos.x - worldPos.x,
+    camWorldPos.z - worldPos.z
+  );
+
+  baseScale = dragonAssetCache.baseScale;
+  modelScale = baseScale;
+  modelYaw = initialYaw;
+
+  anchorGroup.position.copy(worldPos);
+  anchorGroup.quaternion.identity();
+  anchorGroup.visible = true;
+
+  dragonRoot.position.set(0, 0, 0);
+  dragonRoot.rotation.set(0, modelYaw, 0);
+  dragonRoot.scale.setScalar(modelScale);
+
+  initialPlacement = {
+    position: worldPos.clone(),
+    yaw: initialYaw,
+    scale: baseScale,
   };
 
-  if (window.AFRAME && !window.AFRAME.components["dragon-animator"]) {
-    window.AFRAME.registerComponent("dragon-animator", {
-      schema: {
-        clip: { type: "string", default: "Idle" },
-        targetHeight: { type: "number", default: DEFAULT_TARGET_HEIGHT },
-      },
-      init() {
-        this.mixer = null;
-        this.actions = {};
-        this.activeAction = null;
-        this.nativeHeight = 3.8;
-        this.onModelLoaded = (event) => {
-          const model =
-            (event.detail && event.detail.model) || this.el.getObject3D("mesh");
-          if (model) {
-            this.setupMixer(model);
-          }
-        };
-        this.el.addEventListener("model-loaded", this.onModelLoaded);
-        const existingMesh = this.el.getObject3D("mesh");
-        if (existingMesh) {
-          this.setupMixer(existingMesh);
-        }
-      },
-      setupMixer(model) {
-        if (this.mixer) {
-          this.mixer.stopAllAction();
-        }
+  isPlaced = true;
+  reticle.visible = false;
+  surfaceHint.hidden = true;
+  dragonControls.hidden = false;
+  playDragonClip(currentClipName);
+  setStatus("tracking", "Dragon anchored");
 
-        // Measure GLB geometry independently of marker dimensions before applying scale.
-        this.el.object3D.scale.set(1, 1, 1);
-        model.updateMatrixWorld(true);
-        const box = new window.AFRAME.THREE.Box3().setFromObject(model);
-        const size = new window.AFRAME.THREE.Vector3();
-        box.getSize(size);
-        this.nativeHeight = size.y > 0.1 ? size.y : 3.8;
-        this.applyTargetHeight();
+  if (anchorsSupported) {
+    createAnchorFromPlacement(frame, referenceSpace, hit, worldPos);
+  }
+}
 
-        this.mixer = new window.AFRAME.THREE.AnimationMixer(model);
-        this.actions = {};
-        this.activeAction = null;
+function clearPlacementToScan() {
+  releaseAnchor();
+  isPlaced = false;
+  isDragging = false;
+  pendingPlacementTap = false;
+  pendingReanchor = false;
+  initialPlacement = null;
+  activePointers.clear();
+  twoFingerStart = null;
+  tapCandidate = null;
 
-        const clips = model.animations || [];
-        clips.forEach((clip) => {
-          this.actions[clip.name] = this.mixer.clipAction(clip);
-        });
+  if (anchorGroup) {
+    anchorGroup.visible = false;
+  }
+  if (reticle) {
+    reticle.visible = false;
+  }
+  dragonControls.hidden = true;
+  surfaceHint.hidden = false;
+  surfaceHintText.textContent = "Move your phone slowly over a flat table or floor";
+  setStatus("scanning", "Scanning surfaces…");
+}
 
-        this.playClip(this.data.clip || "Idle");
-      },
-      applyTargetHeight() {
-        const refHeight = this.nativeHeight || 3.8;
-        const desiredHeight = this.data.targetHeight || DEFAULT_TARGET_HEIGHT;
-        const uniformScale = desiredHeight / refHeight;
-        this.el.object3D.scale.set(uniformScale, uniformScale, uniformScale);
-      },
-      playClip(clipName) {
-        if (!this.mixer) return;
-        const nextAction =
-          this.actions[clipName] ||
-          this.actions.Idle ||
-          Object.values(this.actions)[0];
-        if (!nextAction || nextAction === this.activeAction) return;
+function resetPlacedDragon() {
+  if (!isPlaced || !initialPlacement || !anchorGroup || !dragonRoot) return;
 
-        nextAction.reset().play();
-        if (this.activeAction) {
-          this.activeAction.crossFadeTo(nextAction, 0.28, false);
-        }
-        this.activeAction = nextAction;
-      },
-      update(oldData) {
-        if (oldData.clip !== this.data.clip) {
-          this.playClip(this.data.clip);
-        }
-        if (oldData.targetHeight !== this.data.targetHeight) {
-          this.applyTargetHeight();
-        }
-      },
-      tick(_time, delta) {
-        if (!this.mixer || !this.el.object3D.visible) return;
-        const clampedSeconds = Math.min(delta || 16, 100) / 1000;
-        this.mixer.update(clampedSeconds);
-      },
-      remove() {
-        this.el.removeEventListener("model-loaded", this.onModelLoaded);
-        if (this.mixer) {
-          this.mixer.stopAllAction();
-          this.mixer = null;
-        }
-        this.actions = {};
-        this.activeAction = null;
-      },
-    });
+  modelScale = initialPlacement.scale;
+  modelYaw = initialPlacement.yaw;
+  anchorGroup.position.copy(initialPlacement.position);
+  anchorGroup.quaternion.identity();
+  anchorGroup.visible = true;
+
+  dragonRoot.rotation.set(0, modelYaw, 0);
+  dragonRoot.scale.setScalar(modelScale);
+
+  if (anchorsSupported) {
+    pendingReanchor = true;
+  }
+  setStatus("tracking", "Dragon reset");
+}
+
+function renderXRFrame(timestamp, frame) {
+  const delta = Math.min(clock.getDelta(), 0.1);
+  if (dragonAssetCache && isPlaced && anchorGroup && anchorGroup.visible) {
+    dragonAssetCache.mixer.update(delta);
   }
 
-  const landingScreen = document.getElementById("landing-screen");
-  const contextWarning = document.getElementById("context-warning");
-  const startBtn = document.getElementById("start-ar-btn");
-  const arContainer = document.getElementById("ar-container");
-  const sceneEl = document.getElementById("ar-scene");
-  const dragonAsset = document.getElementById("dragon-asset");
-  const markerTarget = document.getElementById("marker-target");
-  const dragonAnchor = document.getElementById("dragon-anchor");
-  const dragonModel = document.getElementById("dragon-model");
+  if (!frame || !renderer) return;
 
-  const arHud = document.getElementById("ar-hud");
-  const statusPill = document.getElementById("status-pill");
-  const statusText = document.getElementById("status-text");
-  const stopBtn = document.getElementById("stop-ar-btn");
-  const scanningIndicator = document.getElementById("scanning-indicator");
-  const dragonControls = document.getElementById("dragon-controls");
-  const loadingOverlay = document.getElementById("loading-overlay");
-  const loadingTitle = document.getElementById("loading-title");
-  const loadingDetail = document.getElementById("loading-detail");
-  const cancelStartBtn = document.getElementById("cancel-start-btn");
-  const errorOverlay = document.getElementById("error-overlay");
-  const errorTitle = document.getElementById("error-title");
-  const errorDetail = document.getElementById("error-detail");
-  const retryBtn = document.getElementById("retry-ar-btn");
-  const backBtn = document.getElementById("back-landing-btn");
-  const themeMeta = document.querySelector('meta[name="theme-color"]');
-
-  let arSystem = null;
-  let appState = "idle"; // idle | starting | scanning | tracking | error
-  let modelLoaded = false;
-  let modelError = false;
-  let markerVerified = false;
-  let cancelRequested = false;
-  let startTimeoutId = null;
-  let orientationRestartTimer = null;
-  let activeSession = 0;
-
-  function setStatus(status, label) {
-    statusPill.dataset.status = status;
-    statusText.textContent = label;
+  const referenceSpace = renderer.xr.getReferenceSpace();
+  if (!referenceSpace) {
+    renderer.render(scene, camera);
+    return;
   }
 
-  function clearStartTimer() {
-    if (startTimeoutId !== null) {
-      window.clearTimeout(startTimeoutId);
-      startTimeoutId = null;
+  const viewerPose = frame.getViewerPose(referenceSpace);
+  if (!viewerPose) {
+    // Preserve placed model and anchor during temporary tracking loss.
+    setStatus("scanning", "Tracking paused — move phone slowly");
+    renderer.render(scene, camera);
+    return;
+  }
+
+  if (!isPlaced) {
+    let validHit = null;
+    let validHitPos = null;
+
+    if (hitTestSource) {
+      const results = frame.getHitTestResults(hitTestSource);
+      for (let i = 0; i < results.length; i += 1) {
+        const hit = results[i];
+        const pose = hit.getPose(referenceSpace);
+        if (!pose) continue;
+
+        hitMatrix.fromArray(pose.transform.matrix);
+        hitMatrix.decompose(tempPos, tempQuat, tempScale);
+        surfaceNormal.set(0, 1, 0).applyQuaternion(tempQuat);
+
+        // Accept upward horizontal surfaces (tables, desks, floors); reject walls & ceilings.
+        if (surfaceNormal.y >= HORIZONTAL_NORMAL_MIN_Y) {
+          validHit = hit;
+          validHitPos = tempPos.clone();
+          break;
+        }
+      }
     }
-  }
 
-  function clearOrientationTimer() {
-    if (orientationRestartTimer !== null) {
-      window.clearTimeout(orientationRestartTimer);
-      orientationRestartTimer = null;
+    if (validHit && validHitPos) {
+      reticle.position.copy(validHitPos);
+      reticle.quaternion.setFromUnitVectors(UP, surfaceNormal);
+      reticle.visible = true;
+      if (reticleDot) {
+        const pulse = 1 + 0.14 * Math.sin(timestamp * 0.005);
+        reticleDot.scale.set(pulse, 1, pulse);
+      }
+      lastValidHitPos = validHitPos;
+      lastValidHitTime = timestamp;
+      surfaceHintText.textContent = "Tap the ring to place the dragon";
+      setStatus("scanning", "Surface ready");
+    } else {
+      reticle.visible = false;
+      surfaceHintText.textContent =
+        "Move your phone slowly over a flat table or floor";
+      setStatus("scanning", "Scanning surfaces…");
     }
-  }
 
-  function showError(title, detail) {
-    clearStartTimer();
-    clearOrientationTimer();
-    appState = "error";
-    teardownArEngine();
-    loadingOverlay.hidden = true;
-    scanningIndicator.hidden = true;
-    dragonControls.hidden = true;
-    errorTitle.textContent = title;
-    errorDetail.textContent = detail;
-    errorOverlay.hidden = false;
-    setStatus("error", "Unavailable");
-  }
-
-  function showModelError(detail) {
-    showError(
-      "3D dragon model failed to load",
-      detail ||
-        "Could not load ./assets/fire-dragon.glb. Check your internet connection and tap Try again."
-    );
-  }
-
-  function stopMediaTracksOnVideo(videoEl) {
-    if (!videoEl || !videoEl.srcObject) return;
-    const stream = videoEl.srcObject;
-    if (typeof stream.getTracks === "function") {
-      stream.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch (_err) {
-          // Ignore track stop failures during cleanup.
-        }
-      });
+    if (pendingPlacementTap) {
+      pendingPlacementTap = false;
+      if (validHit && validHitPos) {
+        placeDragonAtPosition(frame, referenceSpace, validHit, validHitPos);
+      } else if (lastValidHitPos && timestamp - lastValidHitTime < 300) {
+        placeDragonAtPosition(frame, referenceSpace, null, lastValidHitPos);
+      }
     }
-    videoEl.srcObject = null;
-  }
+  } else {
+    reticle.visible = false;
 
-  function teardownArEngine() {
-    if (arSystem) {
-      try {
-        if (arSystem.controller && arSystem.video && arSystem.video.srcObject) {
-          arSystem.stop();
+    if (pendingReanchor && anchorsSupported) {
+      pendingReanchor = false;
+      createAnchorFromPlacement(
+        frame,
+        referenceSpace,
+        null,
+        anchorGroup.position.clone()
+      );
+    }
+
+    if (activeAnchor && !isDragging) {
+      const tracked = frame.trackedAnchors;
+      if (tracked && !tracked.has(activeAnchor)) {
+        // Keep anchor intact while temporarily outside ARCore tracking.
+        anchorGroup.visible = false;
+        setStatus("scanning", "Relocalizing dragon…");
+      } else {
+        const anchorPose = frame.getPose(activeAnchor.anchorSpace, referenceSpace);
+        if (anchorPose) {
+          anchorGroup.visible = true;
+          anchorGroup.position.set(
+            anchorPose.transform.position.x,
+            anchorPose.transform.position.y,
+            anchorPose.transform.position.z
+          );
+          anchorGroup.quaternion.identity();
+          setStatus("tracking", "Dragon anchored");
         } else {
-          if (arSystem.controller) {
-            arSystem.controller.dispose();
-          }
-          stopMediaTracksOnVideo(arSystem.video);
-          if (arSystem.video) {
-            arSystem.video.remove();
-          }
-        }
-      } catch (_err) {
-        stopMediaTracksOnVideo(arSystem.video);
-        if (arSystem.video) {
-          arSystem.video.remove();
+          anchorGroup.visible = false;
+          setStatus("scanning", "Relocalizing dragon…");
         }
       }
-      arSystem.controller = null;
-      arSystem.video = null;
-    }
-
-    arContainer.querySelectorAll("video").forEach((videoEl) => {
-      stopMediaTracksOnVideo(videoEl);
-      videoEl.remove();
-    });
-
-    if (markerTarget && markerTarget.object3D) {
-      markerTarget.object3D.visible = false;
-    }
-    if (dragonModel) {
-      dragonModel.setAttribute("visible", false);
+    } else if (anchorGroup) {
+      anchorGroup.visible = true;
+      setStatus("tracking", isDragging ? "Moving dragon" : "Dragon anchored");
     }
   }
 
-  function syncCameraFraming() {
-    if (appState !== "scanning" && appState !== "tracking") return;
-    if (sceneEl && typeof sceneEl.resize === "function") {
-      sceneEl.resize();
+  renderer.render(scene, camera);
+}
+
+function enterArUI() {
+  landingScreen.hidden = true;
+  arHud.hidden = false;
+  arHud.setAttribute("aria-hidden", "false");
+  arCanvasHost.setAttribute("aria-hidden", "false");
+  errorOverlay.hidden = true;
+  loadingOverlay.hidden = false;
+  surfaceHint.hidden = true;
+  dragonControls.hidden = true;
+}
+
+function exitArUI() {
+  loadingOverlay.hidden = true;
+  errorOverlay.hidden = true;
+  dragonControls.hidden = true;
+  surfaceHint.hidden = true;
+  arHud.hidden = true;
+  arHud.setAttribute("aria-hidden", "true");
+  arCanvasHost.setAttribute("aria-hidden", "true");
+  landingScreen.hidden = false;
+  startBtn.focus();
+}
+
+function showErrorModal(title, detail) {
+  loadingOverlay.hidden = true;
+  surfaceHint.hidden = true;
+  dragonControls.hidden = true;
+  errorTitle.textContent = title;
+  errorDetail.textContent = detail;
+  errorOverlay.hidden = false;
+  setStatus("error", "Unavailable");
+}
+
+function cleanupSessionResources() {
+  if (renderer) {
+    renderer.setAnimationLoop(null);
+  }
+  if (hitTestSource) {
+    try {
+      hitTestSource.cancel();
+    } catch (_err) {
+      // Ignore hit-test cancel errors.
     }
-    if (arSystem && typeof arSystem._resize === "function") {
-      arSystem._resize();
+    hitTestSource = null;
+  }
+  releaseAnchor();
+  isPlaced = false;
+  isDragging = false;
+  pendingPlacementTap = false;
+  pendingReanchor = false;
+  lastValidHitPos = null;
+  activePointers.clear();
+  twoFingerStart = null;
+  tapCandidate = null;
+  if (anchorGroup) {
+    anchorGroup.visible = false;
+  }
+  if (reticle) {
+    reticle.visible = false;
+  }
+}
+
+function onSessionEnded() {
+  if (xrSession) {
+    xrSession.removeEventListener("end", onSessionEnded);
+    xrSession = null;
+  }
+  cleanupSessionResources();
+  if (errorOverlay.hidden) {
+    exitArUI();
+  }
+}
+
+async function stopAR() {
+  cancelRequested = true;
+  if (xrSession) {
+    const session = xrSession;
+    xrSession = null;
+    try {
+      await session.end();
+    } catch (_err) {
+      // Session already ended.
     }
   }
+  cleanupSessionResources();
+  exitArUI();
+}
 
-  function handleVideoDimensionChange() {
-    if (appState !== "scanning" && appState !== "tracking") return;
-    if (!arSystem || !arSystem.controller || !arSystem.video) return;
-
-    const vw = arSystem.video.videoWidth;
-    const vh = arSystem.video.videoHeight;
-    if (!vw || !vh) return;
-
-    if (
-      vw !== arSystem.controller.inputWidth ||
-      vh !== arSystem.controller.inputHeight
-    ) {
-      clearOrientationTimer();
-      orientationRestartTimer = window.setTimeout(() => {
-        if (appState !== "scanning" && appState !== "tracking") return;
-        teardownArEngine();
-        appState = "idle";
-        startAR();
-      }, 150);
-    } else {
-      syncCameraFraming();
-    }
-  }
-
-  function enterArShell() {
-    document.body.classList.add("ar-active");
-    landingScreen.hidden = true;
-    arContainer.setAttribute("aria-hidden", "false");
-    arHud.hidden = false;
-    arHud.setAttribute("aria-hidden", "false");
-    if (themeMeta) {
-      themeMeta.setAttribute("content", "#121011");
-    }
-  }
-
-  function exitToLanding() {
-    clearStartTimer();
-    clearOrientationTimer();
-    activeSession += 1;
-    if (appState === "starting") {
-      cancelRequested = true;
-    }
-    teardownArEngine();
-    appState = "idle";
-
-    document.body.classList.remove("ar-active");
-    arHud.hidden = true;
-    arHud.setAttribute("aria-hidden", "true");
-    arContainer.setAttribute("aria-hidden", "true");
-    loadingOverlay.hidden = true;
-    errorOverlay.hidden = true;
-    scanningIndicator.hidden = true;
-    dragonControls.hidden = true;
-    landingScreen.hidden = false;
-    if (themeMeta) {
-      themeMeta.setAttribute("content", "#121011");
-    }
-    startBtn.focus();
-  }
-
-  async function verifyMarkerAsset() {
-    if (markerVerified) return true;
-    const response = await fetch(MARKER_PATH, { cache: "default" });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} while loading marker`);
-    }
-    const buffer = await response.arrayBuffer();
-    if (!buffer || buffer.byteLength === 0) {
-      throw new Error("Marker file is empty");
-    }
-    markerVerified = true;
-    return true;
-  }
-
-  async function verifyModelAssetIfNeeded() {
-    if (modelLoaded) return true;
-    if (!modelError) return true;
-    const response = await fetch(MODEL_PATH, { method: "HEAD" });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} while loading model`);
-    }
-    modelError = false;
-    dragonModel.setAttribute("src", MODEL_PATH);
-    return true;
-  }
-
-  async function diagnoseCameraFailure() {
-    if (!window.isSecureContext) {
-      return {
-        title: "HTTPS required",
-        detail:
-          "Android Chrome blocks camera access on insecure HTTP pages. Open the deployed HTTPS GitHub Pages URL and try again.",
-      };
-    }
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return {
-        title: "Camera API unavailable",
-        detail:
-          "This browser does not support WebAR camera access. Open this page in Android Chrome or Safari.",
-      };
-    }
-
-    if (navigator.permissions && typeof navigator.permissions.query === "function") {
-      try {
-        const perm = await navigator.permissions.query({ name: "camera" });
-        if (perm.state === "denied") {
-          return {
-            title: "Camera permission blocked",
-            detail:
-              "Camera access is blocked for this site. Tap the settings or lock icon in your browser address bar, allow Camera, and tap Try again.",
-          };
-        }
-      } catch (_err) {
-        // Ignore browsers that do not support camera permission queries.
-      }
-    }
-
+function describeSessionError(err) {
+  if (!window.isSecureContext) {
     return {
-      title: "Unable to start rear camera",
+      title: "HTTPS required",
       detail:
-        "Grant camera permission when prompted and ensure no other application is currently using the camera.",
+        "WebXR camera access requires HTTPS. Open the deployed HTTPS GitHub Pages URL in Google Chrome on Android.",
     };
   }
+  if (err && err.name === "NotAllowedError") {
+    return {
+      title: "Camera permission required",
+      detail:
+        "Camera or AR access was denied. Allow Camera permission in Chrome site settings and tap Try again.",
+    };
+  }
+  if (err && err.name === "NotSupportedError") {
+    return {
+      title: "Plane-based AR unsupported",
+      detail:
+        "This device or browser does not support WebXR hit-test plane detection. Use Google Chrome on an ARCore-enabled Android device with Google Play Services for AR installed.",
+    };
+  }
+  return {
+    title: "Unable to start WebXR AR",
+    detail:
+      "Could not initialize an immersive WebXR session. Make sure Google Play Services for AR is up to date and no other app is using the camera.",
+  };
+}
 
-  function applyTrackFocusAndExposure(stream) {
-    const [track] = stream.getVideoTracks();
-    if (
-      !track ||
-      typeof track.getCapabilities !== "function" ||
-      typeof track.applyConstraints !== "function"
-    ) {
-      return;
-    }
-
+async function onSessionStarted(session) {
+  if (cancelRequested) {
     try {
-      const caps = track.getCapabilities();
-      const advanced = [];
-      if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
-        advanced.push({ focusMode: "continuous" });
-      }
-      if (
-        Array.isArray(caps.exposureMode) &&
-        caps.exposureMode.includes("continuous")
-      ) {
-        advanced.push({ exposureMode: "continuous" });
-      }
-      if (advanced.length > 0) {
-        track.applyConstraints({ advanced }).catch(() => {});
-      }
+      await session.end();
     } catch (_err) {
-      // Ignore camera drivers that do not expose track capabilities.
+      // Ignore cancel cleanup errors.
     }
+    return;
   }
 
-  function patchMindArSystem(system) {
-    if (!system) return;
+  xrSession = session;
+  session.addEventListener("end", onSessionEnded);
 
-    if (!system._patchedSafeResize && typeof system._resize === "function") {
-      const originalResize = system._resize.bind(system);
-      system._resize = function safeResize() {
-        if (
-          !this.video ||
-          !this.video.isConnected ||
-          !this.video.videoWidth ||
-          !this.video.videoHeight ||
-          !this.controller
-        ) {
-          return;
-        }
-        return originalResize();
-      };
-      system._patchedSafeResize = true;
-    }
+  ensureThreeInitialized();
+  renderer.xr.setReferenceSpaceType("local");
+  await renderer.xr.setSession(session);
 
-    if (!system._patchedVideo) {
-      system._startVideo = function patchedStartVideo() {
-        this.video = document.createElement("video");
-        this.video.setAttribute("autoplay", "");
-        this.video.setAttribute("muted", "");
-        this.video.setAttribute("playsinline", "");
-        this.video.muted = true;
-        this.video.playsInline = true;
-        this.video.style.position = "absolute";
-        this.video.style.top = "0px";
-        this.video.style.left = "0px";
-        this.video.style.zIndex = "-2";
-        this.container.appendChild(this.video);
+  const enabledFeatures = session.enabledFeatures || [];
+  anchorsSupported =
+    enabledFeatures.includes("anchors") ||
+    typeof XRAnchor !== "undefined";
+  hasDomOverlay = Boolean(session.domOverlayState);
 
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          this.el.emit("arError", { error: "VIDEO_FAIL" });
-          this.ui.showCompatibility();
-          return;
-        }
+  const viewerSpace = await session.requestReferenceSpace("viewer");
+  hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
 
-        const cw = this.container.clientWidth || window.innerWidth || 360;
-        const ch = this.container.clientHeight || window.innerHeight || 640;
-        const isPortrait = ch >= cw;
-
-        const hdConstraints = {
-          audio: false,
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: isPortrait ? 960 : 1280 },
-            height: { ideal: isPortrait ? 1280 : 960 },
-            aspectRatio: { ideal: cw / ch },
-            frameRate: { ideal: 30, max: 60 },
-          },
-        };
-
-        const openCamera = () =>
-          navigator.mediaDevices.getUserMedia(hdConstraints).catch((err) => {
-            if (
-              err &&
-              (err.name === "OverconstrainedError" ||
-                err.name === "ConstraintNotSatisfiedError")
-            ) {
-              return navigator.mediaDevices.getUserMedia({
-                audio: false,
-                video: { facingMode: "environment" },
-              });
-            }
-            throw err;
-          });
-
-        openCamera()
-          .then((stream) => {
-            if (!this.video || cancelRequested || appState === "idle") {
-              stream.getTracks().forEach((t) => t.stop());
-              return;
-            }
-
-            applyTrackFocusAndExposure(stream);
-
-            this.video.addEventListener(
-              "loadedmetadata",
-              () => {
-                if (!this.video || cancelRequested || appState === "idle") {
-                  stream.getTracks().forEach((t) => t.stop());
-                  return;
-                }
-                this.video.setAttribute("width", this.video.videoWidth);
-                this.video.setAttribute("height", this.video.videoHeight);
-                this.video.play().catch(() => {});
-                this._startAR();
-              },
-              { once: true }
-            );
-
-            this.video.addEventListener("resize", handleVideoDimensionChange);
-            this.video.srcObject = stream;
-          })
-          .catch((err) => {
-            console.log("getUserMedia error", err);
-            this.el.emit("arError", { error: "VIDEO_FAIL" });
-          });
-      };
-      system._patchedVideo = true;
-    }
+  if (!hasDomOverlay) {
+    session.addEventListener("select", () => {
+      if (!isPlaced && reticle && reticle.visible) {
+        pendingPlacementTap = true;
+      }
+    });
   }
 
-  function startAR() {
-    if (!arSystem) {
-      return;
-    }
-    if (appState === "starting" || appState === "scanning" || appState === "tracking") {
-      return;
-    }
-
-    enterArShell();
-
-    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      diagnoseCameraFailure().then(({ title, detail }) => {
-        showError(title, detail);
-      });
-      return;
-    }
-
-    const mySession = ++activeSession;
-    appState = "starting";
-    cancelRequested = false;
-    errorOverlay.hidden = true;
-    scanningIndicator.hidden = true;
-    dragonControls.hidden = true;
-    loadingTitle.textContent = "Starting camera";
+  if (!dragonAssetCache) {
+    loadingTitle.textContent = "Loading 3D dragon";
     loadingDetail.textContent =
-      "Allow rear camera access when prompted to begin marker scanning.";
-    loadingOverlay.hidden = false;
-    setStatus("starting", "Starting camera…");
+      "Preparing the Fire Dragon model for surface placement…";
+  }
 
-    clearStartTimer();
-    startTimeoutId = window.setTimeout(() => {
-      if (mySession === activeSession && appState === "starting") {
-        showError(
-          "AR startup timed out",
-          "The camera or marker tracker took too long to initialize. Tap Try again to restart."
-        );
+  await ensureDragonLoaded();
+  if (cancelRequested || xrSession !== session) return;
+
+  attachDragonToRoot();
+  clock.getDelta();
+
+  loadingOverlay.hidden = true;
+  surfaceHint.hidden = false;
+  dragonControls.hidden = true;
+  setStatus("scanning", "Scanning surfaces…");
+
+  renderer.setAnimationLoop(renderXRFrame);
+}
+
+function startAR() {
+  if (xrSession) return;
+
+  if (!window.isSecureContext || !("xr" in navigator)) {
+    enterArUI();
+    const { title, detail } = describeSessionError({ name: "NotSupportedError" });
+    showErrorModal(title, detail);
+    return;
+  }
+
+  cancelRequested = false;
+  enterArUI();
+  loadingTitle.textContent = "Starting WebXR";
+  loadingDetail.textContent =
+    "Allow camera access and AR services when prompted.";
+  setStatus("scanning", "Starting AR…");
+
+  // Begin or reuse cached GLB download concurrently without losing click user gesture.
+  const modelPromise = ensureDragonLoaded().catch(() => null);
+
+  navigator.xr
+    .requestSession("immersive-ar", {
+      requiredFeatures: ["hit-test"],
+      optionalFeatures: ["anchors", "dom-overlay", "local-floor"],
+      domOverlay: { root: arHud },
+    })
+    .then(async (session) => {
+      const loaded = await modelPromise;
+      if (!loaded) {
+        try {
+          await session.end();
+        } catch (_err) {
+          // Ignore close error.
+        }
+        if (!cancelRequested) {
+          enterArUI();
+          showErrorModal(
+            "3D model failed to load",
+            "Could not load ./assets/fire-dragon.glb. Check your connection and tap Try again."
+          );
+        }
+        return;
       }
-    }, START_TIMEOUT_MS);
+      await onSessionStarted(session);
+    })
+    .catch((err) => {
+      if (cancelRequested) return;
+      const { title, detail } = describeSessionError(err);
+      showErrorModal(title, detail);
+    });
+}
+
+function initTwoFingerGesture() {
+  const pts = Array.from(activePointers.values());
+  if (pts.length !== 2) return;
+  const dx = pts[1].x - pts[0].x;
+  const dy = pts[1].y - pts[0].y;
+  twoFingerStart = {
+    dist: Math.max(Math.hypot(dx, dy), 12),
+    angle: Math.atan2(dy, dx),
+    scale: modelScale,
+    yaw: modelYaw,
+  };
+  isDragging = false;
+}
+
+function setupGestures() {
+  arHud.addEventListener("beforexrselect", (event) => {
+    event.preventDefault();
+  });
+
+  arHud.addEventListener("pointerdown", (event) => {
+    if (!xrSession || !loadingOverlay.hidden || !errorOverlay.hidden) return;
+    if (event.target.closest(".hud-interactive")) return;
 
     try {
-      arSystem.start();
+      arHud.setPointerCapture(event.pointerId);
     } catch (_err) {
-      showError(
-        "Unable to start AR",
-        "Could not initialize the camera stream. Check your browser camera permissions and try again."
-      );
+      // Ignore pointer capture errors on browsers without capture support.
+    }
+
+    activePointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+
+    if (!isPlaced) {
+      if (activePointers.size === 1) {
+        tapCandidate = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          time: performance.now(),
+          reticleWasVisible: Boolean(reticle && reticle.visible),
+        };
+      } else {
+        tapCandidate = null;
+      }
       return;
     }
 
-    verifyMarkerAsset().catch(() => {
-      if (mySession === activeSession && appState === "starting") {
-        showError(
-          "Marker failed to load",
-          "Could not load ./assets/targets.mind. Check your internet connection and tap Try again."
-        );
-      }
-    });
-
-    verifyModelAssetIfNeeded().catch(() => {
-      if (mySession === activeSession && (appState === "starting" || appState === "scanning")) {
-        showModelError();
-      }
-    });
-  }
-
-  function applyPlacementPose(poseKey) {
-    const preset = PLACEMENT_PRESETS[poseKey] || PLACEMENT_PRESETS.tabletop;
-    if (!dragonAnchor) return;
-    dragonAnchor.setAttribute("position", preset.position);
-    dragonAnchor.setAttribute("rotation", preset.rotation);
-  }
-
-  function wireDragonControls() {
-    const clipButtons = dragonControls.querySelectorAll("[data-clip]");
-    const heightButtons = dragonControls.querySelectorAll("[data-height]");
-    const poseButtons = dragonControls.querySelectorAll("[data-pose]");
-
-    clipButtons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const clip = btn.dataset.clip;
-        if (!clip) return;
-        dragonModel.setAttribute("dragon-animator", "clip", clip);
-        clipButtons.forEach((item) =>
-          item.classList.toggle("is-active", item === btn)
-        );
-      });
-    });
-
-    heightButtons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const targetHeight = parseFloat(btn.dataset.height);
-        if (!Number.isFinite(targetHeight)) return;
-        dragonModel.setAttribute("dragon-animator", "targetHeight", targetHeight);
-        heightButtons.forEach((item) =>
-          item.classList.toggle("is-active", item === btn)
-        );
-      });
-    });
-
-    poseButtons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const pose = btn.dataset.pose;
-        if (!pose) return;
-        applyPlacementPose(pose);
-        poseButtons.forEach((item) =>
-          item.classList.toggle("is-active", item === btn)
-        );
-      });
-    });
-  }
-
-  function wireSceneEvents() {
-    sceneEl.addEventListener("arReady", () => {
-      clearStartTimer();
-
-      if (cancelRequested || appState === "idle" || appState === "error") {
-        teardownArEngine();
-        return;
-      }
-
-      if (modelError) {
-        showModelError();
-        return;
-      }
-
-      appState = "scanning";
-      loadingOverlay.hidden = true;
-      scanningIndicator.hidden = false;
-      setStatus(
-        "scanning",
-        modelLoaded ? "Scanning for marker" : "Scanning (loading dragon…)"
+    if (activePointers.size === 1 && anchorGroup) {
+      const hitPlane = raycastHorizontalPlane(
+        event.clientX,
+        event.clientY,
+        anchorGroup.position.y,
+        dragHitPoint
       );
-
-      syncCameraFraming();
-      window.requestAnimationFrame(syncCameraFraming);
-    });
-
-    sceneEl.addEventListener("rendererresize", () => {
-      if (appState !== "scanning" && appState !== "tracking") return;
-      if (arSystem && typeof arSystem._resize === "function") {
-        arSystem._resize();
+      if (hitPlane) {
+        dragOffset.subVectors(anchorGroup.position, dragHitPoint);
+        dragOffset.y = 0;
+        isDragging = true;
+        dragMoved = false;
       }
-    });
-
-    sceneEl.addEventListener("arError", async () => {
-      if (appState === "idle") return;
-      const { title, detail } = await diagnoseCameraFailure();
-      showError(title, detail);
-    });
-
-    markerTarget.addEventListener("targetFound", () => {
-      if (appState !== "scanning" && appState !== "tracking") return;
-      appState = "tracking";
-      dragonModel.setAttribute("visible", true);
-      scanningIndicator.hidden = true;
-      dragonControls.hidden = false;
-      setStatus(
-        "tracking",
-        modelLoaded ? "Dragon summoned" : "Marker detected (loading dragon…)"
-      );
-    });
-
-    markerTarget.addEventListener("targetLost", () => {
-      dragonModel.setAttribute("visible", false);
-      dragonControls.hidden = true;
-      if (appState === "tracking") {
-        appState = "scanning";
-        scanningIndicator.hidden = false;
-        setStatus(
-          "scanning",
-          modelLoaded ? "Scanning for marker" : "Scanning (loading dragon…)"
-        );
-      }
-    });
-
-    if (dragonAsset) {
-      dragonAsset.addEventListener("error", () => {
-        modelError = true;
-        if (appState === "starting" || appState === "scanning" || appState === "tracking") {
-          showModelError();
-        }
-      });
+    } else if (activePointers.size === 2) {
+      initTwoFingerGesture();
     }
+  });
 
-    dragonModel.addEventListener("model-loaded", () => {
-      modelLoaded = true;
-      modelError = false;
-      if (appState === "scanning") {
-        setStatus("scanning", "Scanning for marker");
-      } else if (appState === "tracking") {
-        setStatus("tracking", "Dragon summoned");
-      }
+  arHud.addEventListener("pointermove", (event) => {
+    if (!activePointers.has(event.pointerId)) return;
+    activePointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
     });
 
-    dragonModel.addEventListener("model-error", () => {
-      modelError = true;
-      if (appState === "starting" || appState === "scanning" || appState === "tracking") {
-        showModelError(
-          "Could not render ./assets/fire-dragon.glb. Refresh the page and try again."
-        );
+    if (!isPlaced) {
+      if (
+        tapCandidate &&
+        tapCandidate.pointerId === event.pointerId &&
+        Math.hypot(
+          event.clientX - tapCandidate.x,
+          event.clientY - tapCandidate.y
+        ) > TAP_MAX_MOVE_PX
+      ) {
+        tapCandidate = null;
       }
-    });
-  }
-
-  function onSceneLoaded() {
-    arSystem = sceneEl.systems && sceneEl.systems["mindar-image-system"];
-    if (!arSystem) {
-      if (contextWarning) {
-        contextWarning.textContent =
-          "MindAR failed to initialize. Check your internet connection and reload the page.";
-        contextWarning.hidden = false;
-      }
-      startBtn.textContent = "AR unavailable";
-      return;
-    }
-    patchMindArSystem(arSystem);
-    startBtn.disabled = false;
-    startBtn.textContent = "Start AR";
-  }
-
-  document.addEventListener("DOMContentLoaded", () => {
-    if (!window.isSecureContext && contextWarning) {
-      contextWarning.hidden = false;
-    }
-
-    if (typeof window.AFRAME === "undefined" || !(window.MINDAR && window.MINDAR.IMAGE)) {
-      if (contextWarning) {
-        contextWarning.textContent =
-          "AR libraries failed to load. Check your internet connection and reload the page.";
-        contextWarning.hidden = false;
-      }
-      startBtn.textContent = "AR libraries unavailable";
       return;
     }
 
-    wireDragonControls();
-    wireSceneEvents();
-
-    if (sceneEl.hasLoaded) {
-      onSceneLoaded();
-    } else {
-      sceneEl.addEventListener("loaded", onSceneLoaded, { once: true });
-    }
-
-    startBtn.addEventListener("click", startAR);
-    retryBtn.addEventListener("click", startAR);
-    stopBtn.addEventListener("click", exitToLanding);
-    cancelStartBtn.addEventListener("click", exitToLanding);
-    backBtn.addEventListener("click", exitToLanding);
-
-    const scheduleFramingSync = () => {
-      window.requestAnimationFrame(syncCameraFraming);
-    };
-    window.addEventListener("resize", scheduleFramingSync);
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener("resize", scheduleFramingSync);
-    }
-    window.addEventListener("orientationchange", () => {
-      window.setTimeout(scheduleFramingSync, 140);
-    });
-
-    window.addEventListener("pagehide", () => {
-      if (appState !== "idle") {
-        exitToLanding();
+    if (activePointers.size === 1 && isDragging && anchorGroup) {
+      const hitPlane = raycastHorizontalPlane(
+        event.clientX,
+        event.clientY,
+        anchorGroup.position.y,
+        dragHitPoint
+      );
+      if (hitPlane) {
+        anchorGroup.position.x = dragHitPoint.x + dragOffset.x;
+        anchorGroup.position.z = dragHitPoint.z + dragOffset.z;
+        dragMoved = true;
       }
+    } else if (activePointers.size === 2 && twoFingerStart && dragonRoot) {
+      const pts = Array.from(activePointers.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const dist = Math.max(Math.hypot(dx, dy), 12);
+      const angle = Math.atan2(dy, dx);
+
+      const nextScale = clamp(
+        twoFingerStart.scale * (dist / twoFingerStart.dist),
+        baseScale * MIN_SCALE_FACTOR,
+        baseScale * MAX_SCALE_FACTOR
+      );
+      const deltaAngle = normalizeAngle(angle - twoFingerStart.angle);
+      const nextYaw = twoFingerStart.yaw - deltaAngle;
+
+      modelScale = nextScale;
+      modelYaw = nextYaw;
+      dragonRoot.scale.setScalar(modelScale);
+      dragonRoot.rotation.y = modelYaw;
+    }
+  });
+
+  const handlePointerEnd = (event) => {
+    if (!activePointers.has(event.pointerId)) return;
+    activePointers.delete(event.pointerId);
+    try {
+      if (arHud.hasPointerCapture(event.pointerId)) {
+        arHud.releasePointerCapture(event.pointerId);
+      }
+    } catch (_err) {
+      // Ignore capture release errors.
+    }
+
+    if (!isPlaced) {
+      if (
+        tapCandidate &&
+        tapCandidate.pointerId === event.pointerId &&
+        tapCandidate.reticleWasVisible &&
+        performance.now() - tapCandidate.time <= TAP_MAX_DURATION_MS &&
+        Math.hypot(
+          event.clientX - tapCandidate.x,
+          event.clientY - tapCandidate.y
+        ) <= TAP_MAX_MOVE_PX
+      ) {
+        pendingPlacementTap = true;
+      }
+      tapCandidate = null;
+      return;
+    }
+
+    if (isDragging && dragMoved && anchorsSupported) {
+      pendingReanchor = true;
+    }
+    if (activePointers.size < 2) {
+      twoFingerStart = null;
+    }
+    if (activePointers.size === 0) {
+      isDragging = false;
+      dragMoved = false;
+    } else if (activePointers.size === 1 && anchorGroup) {
+      const [remaining] = Array.from(activePointers.values());
+      const hitPlane = raycastHorizontalPlane(
+        remaining.x,
+        remaining.y,
+        anchorGroup.position.y,
+        dragHitPoint
+      );
+      if (hitPlane) {
+        dragOffset.subVectors(anchorGroup.position, dragHitPoint);
+        dragOffset.y = 0;
+        isDragging = true;
+        dragMoved = false;
+      }
+    }
+  };
+
+  arHud.addEventListener("pointerup", handlePointerEnd);
+  arHud.addEventListener("pointercancel", handlePointerEnd);
+}
+
+function setupControls() {
+  const clipButtons = dragonControls.querySelectorAll("[data-clip]");
+  clipButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const clip = btn.dataset.clip;
+      if (!clip) return;
+      playDragonClip(clip);
+      clipButtons.forEach((item) =>
+        item.classList.toggle("is-active", item === btn)
+      );
     });
   });
-})();
+
+  resetBtn.addEventListener("click", resetPlacedDragon);
+  repositionBtn.addEventListener("click", clearPlacementToScan);
+
+  startBtn.addEventListener("click", startAR);
+  retryBtn.addEventListener("click", startAR);
+  stopBtn.addEventListener("click", stopAR);
+  cancelStartBtn.addEventListener("click", stopAR);
+  backBtn.addEventListener("click", stopAR);
+}
+
+async function checkWebXRSupport() {
+  if (!window.isSecureContext) {
+    contextWarning.textContent =
+      "WebXR requires HTTPS. Open this page via your HTTPS GitHub Pages link on Android Chrome.";
+    contextWarning.hidden = false;
+    startBtn.textContent = "HTTPS required";
+    startBtn.disabled = true;
+    return;
+  }
+
+  if (!("xr" in navigator) || typeof navigator.xr.isSessionSupported !== "function") {
+    contextWarning.textContent =
+      "WebXR is not available in this browser. Open this link in Google Chrome on an ARCore-supported Android phone.";
+    contextWarning.hidden = false;
+    startBtn.textContent = "WebXR unsupported";
+    startBtn.disabled = true;
+    return;
+  }
+
+  try {
+    const supported = await navigator.xr.isSessionSupported("immersive-ar");
+    if (!supported) {
+      contextWarning.textContent =
+        "Immersive WebXR AR is not supported on this device or browser. Use Google Chrome on an ARCore-enabled Android device with Google Play Services for AR.";
+      contextWarning.hidden = false;
+      startBtn.textContent = "AR not supported";
+      startBtn.disabled = true;
+      return;
+    }
+
+    startBtn.disabled = false;
+    startBtn.textContent = "Start AR";
+
+    // Preload fire-dragon.glb once in the background so placement is instant.
+    ensureDragonLoaded().catch(() => {});
+  } catch (_err) {
+    contextWarning.textContent =
+      "Could not verify WebXR support in this browser. Open this link in Google Chrome on Android.";
+    contextWarning.hidden = false;
+    startBtn.textContent = "AR unavailable";
+    startBtn.disabled = true;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  setupControls();
+  setupGestures();
+  checkWebXRSupport();
+});
