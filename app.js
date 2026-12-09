@@ -572,7 +572,7 @@
   }
 
   function applyPlacementPose(poseKey) {
-    const preset = PLACEMENT_PRESETS[poseKey] || PLACEMENT_PRESETS.upright;
+    const preset = PLACEMENT_PRESETS[poseKey] || PLACEMENT_PRESETS.tabletop;
     if (!dragonAnchor) return;
     dragonAnchor.setAttribute("position", preset.position);
     dragonAnchor.setAttribute("rotation", preset.rotation);
