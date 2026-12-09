@@ -383,15 +383,15 @@ body.ar-active .ar-container {
 
 .reticle-box {
   position: relative;
-  width: min(60vw, 232px);
+  width: min(82vw, 62dvh, 360px);
   aspect-ratio: 1 / 1;
   animation: reticle-breathe 2.2s ease-in-out infinite;
 }
 
 .corner {
   position: absolute;
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   border-color: var(--accent-amber);
   border-style: solid;
   border-width: 0;
@@ -401,33 +401,33 @@ body.ar-active .ar-container {
 .corner.tl {
   top: 0;
   left: 0;
-  border-top-width: 3px;
-  border-left-width: 3px;
-  border-top-left-radius: 8px;
+  border-top-width: 4px;
+  border-left-width: 4px;
+  border-top-left-radius: 12px;
 }
 
 .corner.tr {
   top: 0;
   right: 0;
-  border-top-width: 3px;
-  border-right-width: 3px;
-  border-top-right-radius: 8px;
+  border-top-width: 4px;
+  border-right-width: 4px;
+  border-top-right-radius: 12px;
 }
 
 .corner.bl {
   bottom: 0;
   left: 0;
-  border-bottom-width: 3px;
-  border-left-width: 3px;
-  border-bottom-left-radius: 8px;
+  border-bottom-width: 4px;
+  border-left-width: 4px;
+  border-bottom-left-radius: 12px;
 }
 
 .corner.br {
   bottom: 0;
   right: 0;
-  border-bottom-width: 3px;
-  border-right-width: 3px;
-  border-bottom-right-radius: 8px;
+  border-bottom-width: 4px;
+  border-right-width: 4px;
+  border-bottom-right-radius: 12px;
 }
 
 .scanning-caption {
@@ -589,7 +589,7 @@ body.ar-active .ar-container {
   }
 
   .reticle-box {
-    width: min(44vh, 190px);
+    width: min(58dvh, 48vw, 280px);
   }
 
   .dragon-controls {
