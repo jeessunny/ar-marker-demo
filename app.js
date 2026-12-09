@@ -2,23 +2,98 @@
   "use strict";
 
   const MARKER_PATH = "./assets/targets.mind";
-  const MODEL_PATH = "./assets/wooden_stool.glb";
+  const MODEL_PATH = "./assets/fire-dragon.glb";
+  const DEFAULT_SCALE = "0.55";
   const START_TIMEOUT_MS = 25000;
+
+  if (window.AFRAME && !window.AFRAME.components["dragon-animator"]) {
+    window.AFRAME.registerComponent("dragon-animator", {
+      schema: {
+        clip: { type: "string", default: "Idle" },
+      },
+      init() {
+        this.mixer = null;
+        this.actions = {};
+        this.activeAction = null;
+        this.onModelLoaded = (event) => {
+          const model =
+            (event.detail && event.detail.model) || this.el.getObject3D("mesh");
+          if (model) {
+            this.setupMixer(model);
+          }
+        };
+        this.el.addEventListener("model-loaded", this.onModelLoaded);
+        const existingMesh = this.el.getObject3D("mesh");
+        if (existingMesh) {
+          this.setupMixer(existingMesh);
+        }
+      },
+      setupMixer(model) {
+        if (this.mixer) {
+          this.mixer.stopAllAction();
+        }
+        this.mixer = new window.AFRAME.THREE.AnimationMixer(model);
+        this.actions = {};
+        this.activeAction = null;
+
+        const clips = model.animations || [];
+        clips.forEach((clip) => {
+          this.actions[clip.name] = this.mixer.clipAction(clip);
+        });
+
+        this.playClip(this.data.clip || "Idle");
+      },
+      playClip(clipName) {
+        if (!this.mixer) return;
+        const nextAction =
+          this.actions[clipName] ||
+          this.actions.Idle ||
+          Object.values(this.actions)[0];
+        if (!nextAction || nextAction === this.activeAction) return;
+
+        nextAction.reset().play();
+        if (this.activeAction) {
+          this.activeAction.crossFadeTo(nextAction, 0.28, false);
+        }
+        this.activeAction = nextAction;
+      },
+      update(oldData) {
+        if (oldData.clip !== this.data.clip) {
+          this.playClip(this.data.clip);
+        }
+      },
+      tick(_time, delta) {
+        if (!this.mixer || !this.el.object3D.visible) return;
+        const clampedSeconds = Math.min(delta || 16, 100) / 1000;
+        this.mixer.update(clampedSeconds);
+      },
+      remove() {
+        this.el.removeEventListener("model-loaded", this.onModelLoaded);
+        if (this.mixer) {
+          this.mixer.stopAllAction();
+          this.mixer = null;
+        }
+        this.actions = {};
+        this.activeAction = null;
+      },
+    });
+  }
 
   const landingScreen = document.getElementById("landing-screen");
   const contextWarning = document.getElementById("context-warning");
   const startBtn = document.getElementById("start-ar-btn");
   const arContainer = document.getElementById("ar-container");
   const sceneEl = document.getElementById("ar-scene");
-  const stoolAsset = document.getElementById("stool-asset");
+  const dragonAsset = document.getElementById("dragon-asset");
   const markerTarget = document.getElementById("marker-target");
-  const stoolModel = document.getElementById("stool-model");
+  const dragonModel = document.getElementById("dragon-model");
 
   const arHud = document.getElementById("ar-hud");
   const statusPill = document.getElementById("status-pill");
   const statusText = document.getElementById("status-text");
   const stopBtn = document.getElementById("stop-ar-btn");
   const scanningIndicator = document.getElementById("scanning-indicator");
+  const dragonControls = document.getElementById("dragon-controls");
   const loadingOverlay = document.getElementById("loading-overlay");
   const loadingTitle = document.getElementById("loading-title");
   const loadingDetail = document.getElementById("loading-detail");
@@ -57,10 +132,19 @@
     teardownArEngine();
     loadingOverlay.hidden = true;
     scanningIndicator.hidden = true;
+    dragonControls.hidden = true;
     errorTitle.textContent = title;
     errorDetail.textContent = detail;
     errorOverlay.hidden = false;
     setStatus("error", "Unavailable");
+  }
+
+  function showModelError(detail) {
+    showError(
+      "3D dragon model failed to load",
+      detail ||
+        "Could not load ./assets/fire-dragon.glb. Check your internet connection and tap Try again."
+    );
   }
 
   function stopMediaTracksOnVideo(videoEl) {
@@ -110,8 +194,8 @@
     if (markerTarget && markerTarget.object3D) {
       markerTarget.object3D.visible = false;
     }
-    if (stoolModel) {
-      stoolModel.setAttribute("visible", false);
+    if (dragonModel) {
+      dragonModel.setAttribute("visible", false);
     }
   }
 
@@ -122,7 +206,7 @@
     arHud.hidden = false;
     arHud.setAttribute("aria-hidden", "false");
     if (themeMeta) {
-      themeMeta.setAttribute("content", "#141715");
+      themeMeta.setAttribute("content", "#121011");
     }
   }
 
@@ -142,9 +226,10 @@
     loadingOverlay.hidden = true;
     errorOverlay.hidden = true;
     scanningIndicator.hidden = true;
+    dragonControls.hidden = true;
     landingScreen.hidden = false;
     if (themeMeta) {
-      themeMeta.setAttribute("content", "#F6F5F1");
+      themeMeta.setAttribute("content", "#121011");
     }
     startBtn.focus();
   }
@@ -171,7 +256,7 @@
       throw new Error(`HTTP ${response.status} while loading model`);
     }
     modelError = false;
-    stoolModel.setAttribute("src", MODEL_PATH);
+    dragonModel.setAttribute("src", MODEL_PATH);
     return true;
   }
 
@@ -233,14 +318,6 @@
     system._patchedSafeResize = true;
   }
 
-  function showModelError(detail) {
-    showError(
-      "3D model failed to load",
-      detail ||
-        "Could not load ./assets/wooden_stool.glb. Check your internet connection and tap Try again."
-    );
-  }
-
   function startAR() {
     if (!arSystem) {
       return;
@@ -263,6 +340,7 @@
     cancelRequested = false;
     errorOverlay.hidden = true;
     scanningIndicator.hidden = true;
+    dragonControls.hidden = true;
     loadingTitle.textContent = "Starting camera";
     loadingDetail.textContent =
       "Allow rear camera access when prompted to begin marker scanning.";
@@ -305,6 +383,32 @@
     });
   }
 
+  function wireDragonControls() {
+    const clipButtons = dragonControls.querySelectorAll("[data-clip]");
+    const scaleButtons = dragonControls.querySelectorAll("[data-scale]");
+
+    clipButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const clip = btn.dataset.clip;
+        if (!clip) return;
+        dragonModel.setAttribute("dragon-animator", "clip", clip);
+        clipButtons.forEach((item) =>
+          item.classList.toggle("is-active", item === btn)
+        );
+      });
+    });
+
+    scaleButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = btn.dataset.scale || DEFAULT_SCALE;
+        dragonModel.setAttribute("scale", `${s} ${s} ${s}`);
+        scaleButtons.forEach((item) =>
+          item.classList.toggle("is-active", item === btn)
+        );
+      });
+    });
+  }
+
   function wireSceneEvents() {
     sceneEl.addEventListener("arReady", () => {
       clearStartTimer();
@@ -324,7 +428,7 @@
       scanningIndicator.hidden = false;
       setStatus(
         "scanning",
-        modelLoaded ? "Scanning for marker" : "Scanning (loading stool…)"
+        modelLoaded ? "Scanning for marker" : "Scanning (loading dragon…)"
       );
 
       if (typeof sceneEl.resize === "function") {
@@ -344,28 +448,30 @@
     markerTarget.addEventListener("targetFound", () => {
       if (appState !== "scanning" && appState !== "tracking") return;
       appState = "tracking";
-      stoolModel.setAttribute("visible", true);
+      dragonModel.setAttribute("visible", true);
       scanningIndicator.hidden = true;
+      dragonControls.hidden = false;
       setStatus(
         "tracking",
-        modelLoaded ? "Stool anchored" : "Marker detected (loading stool…)"
+        modelLoaded ? "Dragon summoned" : "Marker detected (loading dragon…)"
       );
     });
 
     markerTarget.addEventListener("targetLost", () => {
-      stoolModel.setAttribute("visible", false);
+      dragonModel.setAttribute("visible", false);
+      dragonControls.hidden = true;
       if (appState === "tracking") {
         appState = "scanning";
         scanningIndicator.hidden = false;
         setStatus(
           "scanning",
-          modelLoaded ? "Scanning for marker" : "Scanning (loading stool…)"
+          modelLoaded ? "Scanning for marker" : "Scanning (loading dragon…)"
         );
       }
     });
 
-    if (stoolAsset) {
-      stoolAsset.addEventListener("error", () => {
+    if (dragonAsset) {
+      dragonAsset.addEventListener("error", () => {
         modelError = true;
         if (appState === "starting" || appState === "scanning" || appState === "tracking") {
           showModelError();
@@ -373,21 +479,21 @@
       });
     }
 
-    stoolModel.addEventListener("model-loaded", () => {
+    dragonModel.addEventListener("model-loaded", () => {
       modelLoaded = true;
       modelError = false;
       if (appState === "scanning") {
         setStatus("scanning", "Scanning for marker");
       } else if (appState === "tracking") {
-        setStatus("tracking", "Stool anchored");
+        setStatus("tracking", "Dragon summoned");
       }
     });
 
-    stoolModel.addEventListener("model-error", () => {
+    dragonModel.addEventListener("model-error", () => {
       modelError = true;
       if (appState === "starting" || appState === "scanning" || appState === "tracking") {
         showModelError(
-          "Could not render ./assets/wooden_stool.glb. Refresh the page and try again."
+          "Could not render ./assets/fire-dragon.glb. Refresh the page and try again."
         );
       }
     });
@@ -424,6 +530,7 @@
       return;
     }
 
+    wireDragonControls();
     wireSceneEvents();
 
     if (sceneEl.hasLoaded) {

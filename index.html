@@ -6,17 +6,17 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#F6F5F1" />
+    <meta name="theme-color" content="#121011" />
     <meta
       name="description"
-      content="WebAR marker demo displaying a 3D wooden stool model anchored above a printed MindAR marker."
+      content="WebAR marker demo summoning an animated 3D Fire Dragon above a printed MindAR marker."
     />
-    <title>Wooden Stool AR</title>
+    <title>Fire Dragon AR</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
 
@@ -28,112 +28,130 @@
   </head>
   <body>
     <main id="landing-screen" class="landing-screen">
+      <div class="ambient-glow" aria-hidden="true"></div>
+
       <div class="landing-inner">
         <header class="brand-bar">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <span class="brand-name">Wooden Stool AR</span>
+          <div class="brand-identity">
+            <span class="brand-crest" aria-hidden="true"></span>
+            <span class="brand-name">Fire Dragon AR</span>
+          </div>
+          <span class="scale-tag">Full-scale spawn</span>
         </header>
 
         <section class="hero-block" aria-labelledby="hero-title">
-          <div class="illustration-frame" aria-hidden="true">
+          <div class="stage-card" aria-hidden="true">
             <svg
-              class="stool-diagram"
-              viewBox="0 0 240 200"
+              class="dragon-emblem"
+              viewBox="0 0 280 210"
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
             >
-              <!-- Printed marker sheet in perspective -->
+              <!-- Subtle ember halo -->
+              <circle
+                cx="140"
+                cy="98"
+                r="68"
+                fill="url(#emberHalo)"
+                opacity="0.45"
+              />
+
+              <!-- Printed marker sheet below dragon -->
               <polygon
-                points="44,154 120,126 196,154 120,182"
-                fill="#FFFFFF"
-                stroke="#1B1D1B"
-                stroke-width="1.6"
+                points="68,166 140,142 212,166 140,190"
+                fill="#181413"
+                stroke="#F4EFEA"
+                stroke-opacity="0.5"
+                stroke-width="1.4"
                 stroke-linejoin="round"
               />
               <polygon
-                points="66,154 120,134 174,154 120,174"
-                stroke="#2F5D50"
+                points="90,166 140,150 190,166 140,182"
+                stroke="#E28B3B"
                 stroke-width="1.2"
                 stroke-dasharray="4 3"
                 stroke-linejoin="round"
               />
 
-              <!-- Back stool legs -->
+              <!-- Dragon swept wings extending wide past the marker -->
               <path
-                d="M100 66 L91 144 M140 66 L149 144"
-                stroke="#8D6E52"
-                stroke-width="4.5"
-                stroke-linecap="round"
-              />
-              <!-- Back cross-stretcher -->
-              <path
-                d="M94 114 L146 114"
-                stroke="#8D6E52"
-                stroke-width="3.5"
-                stroke-linecap="round"
-              />
-
-              <!-- Front stool legs -->
-              <path
-                d="M92 74 L84 156 M148 74 L156 156"
-                stroke="#6C4E35"
-                stroke-width="5"
-                stroke-linecap="round"
-              />
-              <!-- Lower staggered stretchers -->
-              <path
-                d="M87 123 L153 123"
-                stroke="#6C4E35"
-                stroke-width="4"
-                stroke-linecap="round"
+                d="M126 98 L82 48 L36 62 L52 94 L30 112 L74 114 L98 122 Z"
+                fill="#5A2518"
+                stroke="#E28B3B"
+                stroke-width="1.5"
+                stroke-linejoin="round"
               />
               <path
-                d="M92 117 L88 122 M148 117 L152 122"
-                stroke="#5B402A"
-                stroke-width="3.2"
-                stroke-linecap="round"
+                d="M154 98 L198 48 L244 62 L228 94 L250 112 L206 114 L182 122 Z"
+                fill="#5A2518"
+                stroke="#E28B3B"
+                stroke-width="1.5"
+                stroke-linejoin="round"
               />
 
-              <!-- Apron rails -->
+              <!-- Tail curling up behind -->
+              <path
+                d="M140 124 C166 132 184 148 214 140 C226 136 234 126 238 118"
+                stroke="#C9592B"
+                stroke-width="6"
+                stroke-linecap="round"
+              />
               <polygon
-                points="88,68 120,57 152,68 120,79"
-                fill="#A8805D"
-                stroke="#5B402A"
+                points="238,118 247,111 243,125"
+                fill="#E28B3B"
+              />
+
+              <!-- Dragon torso, neck, and horned crest -->
+              <path
+                d="M126 154 L120 120 L132 82 L140 52 L148 82 L160 120 L154 154"
+                fill="#2E1B16"
+                stroke="#F4EFEA"
+                stroke-opacity="0.82"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+
+              <!-- Horns & head silhouette -->
+              <path
+                d="M132 58 L119 32 M148 58 L161 32"
+                stroke="#F4EFEA"
+                stroke-width="2.4"
+                stroke-linecap="round"
+              />
+              <polygon
+                points="140,42 153,58 148,74 132,74 127,58"
+                fill="#8C331D"
+                stroke="#E28B3B"
                 stroke-width="1.4"
                 stroke-linejoin="round"
               />
+              <!-- Glowing eyes -->
+              <circle cx="135" cy="58" r="2.1" fill="#FFB84D" />
+              <circle cx="145" cy="58" r="2.1" fill="#FFB84D" />
 
-              <!-- Square wooden seat -->
-              <polygon
-                points="78,56 120,42 162,56 120,70"
-                fill="#C49A72"
-                stroke="#1B1D1B"
-                stroke-width="1.6"
-                stroke-linejoin="round"
+              <!-- Anchored stance claws on marker -->
+              <path
+                d="M122 152 L114 164 M126 152 L124 166 M158 152 L166 164 M154 152 L156 166"
+                stroke="#E28B3B"
+                stroke-width="2.2"
+                stroke-linecap="round"
               />
-              <polygon
-                points="78,56 120,70 120,76 78,62"
-                fill="#A8805D"
-                stroke="#1B1D1B"
-                stroke-width="1.5"
-                stroke-linejoin="round"
-              />
-              <polygon
-                points="162,56 120,70 120,76 162,62"
-                fill="#8D6747"
-                stroke="#1B1D1B"
-                stroke-width="1.5"
-                stroke-linejoin="round"
-              />
+
+              <defs>
+                <radialGradient id="emberHalo" cx="0.5" cy="0.5" r="0.5">
+                  <stop offset="0%" stop-color="#E28B3B" stop-opacity="0.6" />
+                  <stop offset="100%" stop-color="#E28B3B" stop-opacity="0" />
+                </radialGradient>
+              </defs>
             </svg>
           </div>
 
           <h1 id="hero-title" class="hero-title">
-            Place the wooden stool on your marker
+            Summon the Fire Dragon in your space
           </h1>
           <p class="hero-copy">
-            Point your rear camera at the printed square marker to anchor the
-            3D stool model directly above it.
+            Point your rear camera at the printed marker to unleash the full-size
+            animated dragon towering directly above it.
           </p>
         </section>
 
@@ -152,7 +170,8 @@
             Preparing viewer…
           </button>
           <p class="permission-note">
-            Camera access is requested only after you tap Start AR.
+            Camera access is requested only after you tap Start AR. Fire Dragon
+            model by vinish.dev (CC BY 4.0).
           </p>
         </footer>
       </div>
@@ -168,41 +187,42 @@
         vr-mode-ui="enabled: false"
         device-orientation-permission-ui="enabled: false"
       >
-        <a-assets timeout="10000">
+        <a-assets timeout="12000">
           <a-asset-item
-            id="stool-asset"
-            src="./assets/wooden_stool.glb"
+            id="dragon-asset"
+            src="./assets/fire-dragon.glb"
           ></a-asset-item>
         </a-assets>
 
         <a-light
           type="hemisphere"
           color="#ffffff"
-          ground-color="#d8d0c5"
-          intensity="1.15"
+          ground-color="#4a3a2f"
+          intensity="1.35"
         ></a-light>
         <a-light
           type="directional"
-          color="#ffffff"
-          intensity="1.65"
-          position="1.5 3 2.5"
+          color="#fff6ea"
+          intensity="2.0"
+          position="2 4 3"
         ></a-light>
         <a-light
           type="directional"
-          color="#f5f7fa"
-          intensity="0.7"
-          position="-2 1 -1.5"
+          color="#ffd9b3"
+          intensity="1.05"
+          position="-2.5 2 -2"
         ></a-light>
 
         <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
 
         <a-entity id="marker-target" mindar-image-target="targetIndex: 0">
           <a-gltf-model
-            id="stool-model"
-            src="#stool-asset"
-            position="0 0 0.01"
+            id="dragon-model"
+            src="#dragon-asset"
+            position="0 0 0.05"
             rotation="90 0 0"
-            scale="0.25 0.25 0.25"
+            scale="0.55 0.55 0.55"
+            dragon-animator="clip: Idle"
             visible="false"
           ></a-gltf-model>
         </a-entity>
@@ -234,9 +254,54 @@
           <span class="corner br"></span>
         </div>
         <p class="scanning-caption">
-          Align the printed marker inside the frame
+          Aim rear camera at the printed marker
         </p>
       </div>
+
+      <section
+        id="dragon-controls"
+        class="dragon-controls"
+        hidden
+        aria-label="Dragon animation and scale controls"
+      >
+        <div class="control-row" role="group" aria-label="Dragon animation">
+          <button
+            class="chip-btn is-active"
+            type="button"
+            data-clip="Idle"
+          >
+            Idle
+          </button>
+          <button class="chip-btn" type="button" data-clip="Fly">
+            Fly
+          </button>
+          <button class="chip-btn" type="button" data-clip="Roar">
+            Roar
+          </button>
+          <button class="chip-btn" type="button" data-clip="Attack">
+            Attack
+          </button>
+          <button class="chip-btn" type="button" data-clip="Walk">
+            Walk
+          </button>
+        </div>
+
+        <div class="control-row" role="group" aria-label="Dragon size">
+          <button class="chip-btn" type="button" data-scale="0.3">
+            Fit
+          </button>
+          <button
+            class="chip-btn is-active"
+            type="button"
+            data-scale="0.55"
+          >
+            Big
+          </button>
+          <button class="chip-btn" type="button" data-scale="0.85">
+            Giant
+          </button>
+        </div>
+      </section>
 
       <div id="loading-overlay" class="modal-backdrop" hidden>
         <div class="modal-card" role="status" aria-live="polite">

@@ -1,6 +1,6 @@
-# Wooden Stool WebAR Demo
+# Fire Dragon WebAR Demo
 
-A static WebAR image-tracking experience built with [MindAR.js](https://hiukim.github.io/mind-ar-js-doc/) and [A-Frame](https://aframe.io/), displaying the `wooden_stool.glb` 3D model anchored above MindAR target index `0` (`targets.mind`).
+A static WebAR image-tracking experience built with [MindAR.js](https://hiukim.github.io/mind-ar-js-doc/) and [A-Frame](https://aframe.io/), summoning an animated 3D **Fire Dragon** (`fire-dragon.glb`) at large scale above MindAR target index `0` (`targets.mind`).
 
 ## Project Structure
 
@@ -11,7 +11,7 @@ ar-marker-demo/
 ├── app.js
 ├── assets/
 │   ├── targets.mind
-│   └── wooden_stool.glb
+│   └── fire-dragon.glb
 ├── .github/
 │   └── workflows/
 │       └── deploy.yml
@@ -22,36 +22,24 @@ ar-marker-demo/
 
 - **Manual AR start**: Camera permission is requested only after tapping **Start AR**.
 - **Rear-camera tracking**: Configured for mobile rear-camera capture (`facingMode: "environment"`).
-- **Target index `0` anchoring**: Displays `assets/wooden_stool.glb` upright above the detected `assets/targets.mind` marker with its original PBR materials and textures preserved.
-- **Scanning & visibility states**: Shows a framing reticle while searching, hides it and reveals the anchored stool on detection, and hides the stool again when the marker leaves view.
-- **Clean teardown**: **Stop AR** releases the camera stream and returns to the landing screen.
-- **Zero runtime build step**: Runs directly as static HTML, CSS, and JavaScript with relative asset paths for GitHub Pages subdirectory hosting.
+- **Large target index `0` spawn**: Renders `assets/fire-dragon.glb` upright and oversized (`scale="0.55 0.55 0.55"` default, ~4.4× the marker width) above `assets/targets.mind`, preserving original scales, horns, membranes, and glowing eye materials.
+- **Live animation & size controls**: Switch between `Idle`, `Fly`, `Roar`, `Attack`, and `Walk` animations or toggle scale (`Fit` `0.3`, `Big` `0.55`, `Giant` `0.85`) while the marker is tracked.
+- **Scanning & visibility states**: Displays an amber framing reticle while searching, reveals the dragon and controls on detection, and hides them when the marker leaves view.
+- **Clean teardown**: **Stop AR** stops the camera stream, disposes MindAR tracking, and returns to the landing screen.
 
 ## Testing with the Printed Marker
 
 1. Open the deployed HTTPS GitHub Pages URL in **Chrome on Android**.
-2. Place the printed marker image (corresponding to target `0` in `assets/targets.mind`) flat on a well-lit surface such as a desk or table, avoiding strong glare.
+2. Place the printed marker image (corresponding to target `0` in `assets/targets.mind`) flat on a well-lit table or floor without strong glare.
 3. Tap **Start AR** and grant rear-camera permission when Chrome prompts.
-4. Hold the phone camera roughly 25–45 cm above the printed marker so the entire marker fits comfortably inside the scanning reticle.
-5. Once recognized, the wooden stool appears upright above the marker and remains anchored as you orbit or tilt the phone around it.
+4. Hold your phone 35–60 cm above the marker (stepping slightly back lets the full wingspan fit comfortably in view).
+5. Once recognized, the Fire Dragon appears large above the marker; use the bottom dock to trigger **Fly**, **Roar**, **Attack**, or **Giant** scale.
 6. Move the marker out of view to verify the model hides and the scanning indicator returns, or tap **Stop AR** to stop the camera and return to the landing screen.
 
-## Local Preview
+## Credits
 
-Because browsers require a web server context (`http://localhost` or HTTPS) for loading `.mind`/`.glb` assets and camera APIs, serve the folder with any static file server:
-
-```bash
-npx serve .
-```
-
-Or with Python:
-
-```bash
-python3 -m http.server 8080
-```
-
-Then open `http://localhost:8080` (for phone testing, use an HTTPS host such as GitHub Pages).
+- **3D Model**: *"Fire Dragon"* by [vinish.dev](https://vinish.dev/free-3d-models/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Deployment
 
-Pushing to `main` triggers `.github/workflows/deploy.yml`, which packages the static site (`index.html`, `style.css`, `app.js`, `assets/`) and deploys it to **GitHub Pages** via GitHub Actions.
+Pushing to `main` triggers `.github/workflows/deploy.yml`, which packages `index.html`, `style.css`, `app.js`, and `assets/` and deploys directly to **GitHub Pages** via GitHub Actions.
