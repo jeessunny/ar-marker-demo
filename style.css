@@ -268,6 +268,129 @@ body.ar-active {
   outline-offset: 2px;
 }
 
+/* Step 1: MindAR Image Scanner */
+.scanner-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  overflow: hidden;
+  background-color: #0b0a0a;
+}
+
+.scanner-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scanner-overlay {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.scanning-indicator {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.reticle-box {
+  position: relative;
+  width: min(82vw, 62dvh, 360px);
+  aspect-ratio: 1 / 1;
+  animation: reticle-breathe 2.2s ease-in-out infinite;
+}
+
+.corner {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-color: var(--accent-amber);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
+}
+
+.corner.tl {
+  top: 0;
+  left: 0;
+  border-top-width: 4px;
+  border-left-width: 4px;
+  border-top-left-radius: 12px;
+}
+
+.corner.tr {
+  top: 0;
+  right: 0;
+  border-top-width: 4px;
+  border-right-width: 4px;
+  border-top-right-radius: 12px;
+}
+
+.corner.bl {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 4px;
+  border-left-width: 4px;
+  border-bottom-left-radius: 12px;
+}
+
+.corner.br {
+  bottom: 0;
+  right: 0;
+  border-bottom-width: 4px;
+  border-right-width: 4px;
+  border-bottom-right-radius: 12px;
+}
+
+.scanning-caption {
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  background-color: var(--hud-scrim);
+  border: 1px solid var(--hud-border);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--ink-ivory);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: center;
+}
+
+.detected-badge {
+  align-self: flex-start;
+}
+
+.detected-preview-img {
+  width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background-color: #141110;
+  padding: 6px;
+}
+
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
 /* WebXR Canvas Host */
 .ar-canvas-host {
   position: fixed;
@@ -542,9 +665,26 @@ body.ar-active {
     width: auto;
     max-width: calc(100vw - 32px);
   }
+
+  .reticle-box {
+    width: min(58dvh, 48vw, 280px);
+  }
+}
+
+@keyframes reticle-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .reticle-box,
   .spinner {
     animation: none;
   }

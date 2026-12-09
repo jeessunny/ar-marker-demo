@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#121011" />
     <meta
       name="description"
-      content="Plane-based WebAR experience using WebXR Hit-Test, Anchors, and Three.js to place an animated 3D Fire Dragon on horizontal surfaces."
+      content="Hybrid WebAR viewer: scan a .mind image target to identify the 3D model, then place and anchor it on real horizontal surfaces with WebXR."
     />
     <title>Fire Dragon AR</title>
 
@@ -24,7 +24,8 @@
       {
         "imports": {
           "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+          "mindar-image": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js"
         }
       }
     </script>
@@ -40,9 +41,9 @@
         <header class="brand-bar">
           <div class="brand-identity">
             <span class="brand-crest" aria-hidden="true"></span>
-            <span id="brand-title" class="brand-name">Fire Dragon AR</span>
+            <span id="brand-title" class="brand-name">Hybrid WebAR</span>
           </div>
-          <span class="scale-tag">Plane AR</span>
+          <span class="scale-tag">Scan + Plane AR</span>
         </header>
 
         <section class="hero-block" aria-labelledby="hero-title">
@@ -154,7 +155,7 @@
               <circle cx="135" cy="58" r="2.1" fill="#FFB84D" />
               <circle cx="145" cy="58" r="2.1" fill="#FFB84D" />
 
-              <!-- Anchored stance claws on horizontal surface -->
+              <!-- Anchored stance claws -->
               <path
                 d="M122 152 L114 164 M126 152 L124 166 M158 152 L166 164 M154 152 L156 166"
                 stroke="#E28B3B"
@@ -172,11 +173,11 @@
           </div>
 
           <h1 id="hero-title" class="hero-title">
-            Place Fire Dragon in your world
+            Scan an image to summon its 3D model
           </h1>
           <p id="hero-copy" class="hero-copy">
-            Scan a table, desk, or floor with your camera, then tap the surface
-            ring to anchor the 3D model in place.
+            Point your camera at a tracked image to identify the 3D model, then
+            place and anchor it on any flat table or floor.
           </p>
         </section>
 
@@ -192,13 +193,105 @@
             Checking WebXR support…
           </button>
           <p id="permission-note" class="permission-note">
-            No printed marker required. Requires Google Chrome with WebXR &amp;
-            ARCore on Android over HTTPS. Fire Dragon model by vinish.dev (CC BY 4.0).
+            Requires Google Chrome with WebXR &amp; ARCore on Android over HTTPS.
+            Fire Dragon model by vinish.dev (CC BY 4.0).
           </p>
         </footer>
       </div>
     </main>
 
+    <!-- Step 1: MindAR .mind image scanner -->
+    <section
+      id="scanner-screen"
+      class="scanner-screen"
+      hidden
+      aria-hidden="true"
+    >
+      <video
+        id="scanner-video"
+        class="scanner-video"
+        autoplay
+        muted
+        playsinline
+      ></video>
+
+      <div class="scanner-overlay">
+        <header class="hud-top">
+          <div
+            id="scanner-status-pill"
+            class="status-pill"
+            data-status="scanning"
+          >
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="scanner-status-text">Starting scanner…</span>
+          </div>
+
+          <button id="stop-scanner-btn" class="btn-stop" type="button">
+            Stop AR
+          </button>
+        </header>
+
+        <div id="scanner-reticle" class="scanning-indicator" role="status">
+          <div class="reticle-box" aria-hidden="true">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+          </div>
+          <p id="scanner-caption" class="scanning-caption">
+            Point your camera at the target image
+          </p>
+        </div>
+
+        <div id="detected-sheet" class="modal-backdrop" hidden>
+          <div class="modal-card" role="dialog" aria-labelledby="detected-title">
+            <span id="detected-badge" class="scale-tag detected-badge">
+              Target #0 matched
+            </span>
+            <img
+              id="detected-preview-img"
+              class="detected-preview-img"
+              hidden
+              alt=""
+            />
+            <h2 id="detected-title" class="modal-title">Fire Dragon</h2>
+            <p id="detected-detail" class="modal-text">
+              Loading 3D model…
+            </p>
+            <div class="modal-actions">
+              <button
+                id="launch-plane-ar-btn"
+                class="btn-primary"
+                type="button"
+                disabled
+              >
+                Preparing model…
+              </button>
+              <button id="rescan-btn" class="btn-secondary" type="button">
+                Scan another image
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="scanner-error-overlay" class="modal-backdrop" hidden>
+          <div class="modal-card" role="alertdialog" aria-labelledby="scanner-error-title">
+            <h2 id="scanner-error-title" class="modal-title">Scanner unavailable</h2>
+            <p id="scanner-error-detail" class="modal-text"></p>
+            <div class="modal-actions">
+              <button id="scanner-retry-btn" class="btn-primary" type="button">
+                Try again
+              </button>
+              <button id="scanner-back-btn" class="btn-secondary" type="button">
+                Back
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: WebXR Plane-Based AR -->
     <div
       id="ar-canvas-host"
       class="ar-canvas-host"
@@ -208,14 +301,27 @@
 
     <div id="ar-hud" class="ar-hud" hidden aria-hidden="true">
       <header class="hud-top">
-        <div id="status-pill" class="status-pill hud-interactive" data-status="scanning">
+        <div
+          id="status-pill"
+          class="status-pill hud-interactive"
+          data-status="scanning"
+        >
           <span class="status-dot" aria-hidden="true"></span>
           <span id="status-text">Scanning surfaces…</span>
         </div>
 
-        <button id="stop-ar-btn" class="btn-stop hud-interactive" type="button">
-          Stop AR
-        </button>
+        <div class="hud-actions">
+          <button
+            id="rescan-from-xr-btn"
+            class="btn-stop hud-interactive"
+            type="button"
+          >
+            Scan
+          </button>
+          <button id="stop-ar-btn" class="btn-stop hud-interactive" type="button">
+            Stop AR
+          </button>
+        </div>
       </header>
 
       <div id="surface-hint" class="surface-hint" role="status" aria-live="polite">
@@ -273,7 +379,7 @@
           <div class="spinner" aria-hidden="true"></div>
           <h2 id="loading-title" class="modal-title">Starting WebXR</h2>
           <p id="loading-detail" class="modal-text">
-            Allow camera access and AR services when prompted.
+            Allow AR services when prompted.
           </p>
           <button id="cancel-start-btn" class="btn-secondary" type="button">
             Cancel
@@ -283,7 +389,7 @@
 
       <div id="error-overlay" class="modal-backdrop hud-interactive" hidden>
         <div class="modal-card" role="alertdialog" aria-labelledby="error-title">
-          <h2 id="error-title" class="modal-title">WebXR AR unavailable</h2>
+          <h2 id="error-title" class="modal-title">AR unavailable</h2>
           <p id="error-detail" class="modal-text"></p>
           <div class="modal-actions">
             <button id="retry-ar-btn" class="btn-primary" type="button">

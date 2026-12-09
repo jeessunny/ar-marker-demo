@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const DEFAULT_MODEL_ID = "fire-dragon";
+const MIND_FILE_PATH = "./assets/targets.mind";
 const DEFAULT_TARGET_HEIGHT_M = 0.45;
 const MIN_SCALE_FACTOR = 0.25;
 const MAX_SCALE_FACTOR = 6.0;
@@ -14,16 +14,16 @@ const TAP_MAX_DURATION_MS = 450;
 const SESSION_END_TIMEOUT_MS = 900;
 
 /**
- * Registry of named models for QR-code entry links (e.g. ?model=fire-dragon).
- * Additional models & preview images can be registered here or passed via safe
- * relative query params (?model=./assets/item.glb&image=./assets/item.png&name=Item).
+ * Target-index mapping for multi-image .mind files.
+ * Index 0..N corresponds to compiled targets inside ./assets/targets.mind.
+ * Add entries here as you compile additional images & models into targets.mind.
  */
-const MODEL_CATALOG = {
-  "fire-dragon": {
+const TARGET_MODELS = {
+  0: {
     id: "fire-dragon",
     name: "Fire Dragon",
     description:
-      "Scan a table, desk, or floor with your camera, then tap the surface ring to anchor the animated 3D dragon in place.",
+      "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.",
     credit: "Fire Dragon model by vinish.dev (CC BY 4.0).",
     modelPath: "./assets/fire-dragon.glb",
     imagePath: null,
@@ -44,7 +44,7 @@ const offsetVec = new THREE.Vector3();
 const ndcPointer = new THREE.Vector2();
 const raycaster = new THREE.Raycaster();
 
-// DOM references
+// Landing DOM
 const landingScreen = document.getElementById("landing-screen");
 const brandTitle = document.getElementById("brand-title");
 const modelPreviewImg = document.getElementById("model-preview-img");
@@ -54,11 +54,36 @@ const heroCopy = document.getElementById("hero-copy");
 const contextWarning = document.getElementById("context-warning");
 const startBtn = document.getElementById("start-ar-btn");
 const permissionNote = document.getElementById("permission-note");
-const arCanvasHost = document.getElementById("ar-canvas-host");
 
+// Step 1: MindAR Scanner DOM
+const scannerScreen = document.getElementById("scanner-screen");
+const scannerVideo = document.getElementById("scanner-video");
+const scannerStatusPill = document.getElementById("scanner-status-pill");
+const scannerStatusText = document.getElementById("scanner-status-text");
+const stopScannerBtn = document.getElementById("stop-scanner-btn");
+const scannerReticle = document.getElementById("scanner-reticle");
+const scannerCaption = document.getElementById("scanner-caption");
+
+const detectedSheet = document.getElementById("detected-sheet");
+const detectedBadge = document.getElementById("detected-badge");
+const detectedPreviewImg = document.getElementById("detected-preview-img");
+const detectedTitle = document.getElementById("detected-title");
+const detectedDetail = document.getElementById("detected-detail");
+const launchPlaneArBtn = document.getElementById("launch-plane-ar-btn");
+const rescanBtn = document.getElementById("rescan-btn");
+
+const scannerErrorOverlay = document.getElementById("scanner-error-overlay");
+const scannerErrorTitle = document.getElementById("scanner-error-title");
+const scannerErrorDetail = document.getElementById("scanner-error-detail");
+const scannerRetryBtn = document.getElementById("scanner-retry-btn");
+const scannerBackBtn = document.getElementById("scanner-back-btn");
+
+// Step 2: WebXR Plane AR DOM
+const arCanvasHost = document.getElementById("ar-canvas-host");
 const arHud = document.getElementById("ar-hud");
 const statusPill = document.getElementById("status-pill");
 const statusText = document.getElementById("status-text");
+const rescanFromXrBtn = document.getElementById("rescan-from-xr-btn");
 const stopBtn = document.getElementById("stop-ar-btn");
 const surfaceHint = document.getElementById("surface-hint");
 const surfaceHintText = document.getElementById("surface-hint-text");
@@ -81,14 +106,22 @@ const errorDetail = document.getElementById("error-detail");
 const retryBtn = document.getElementById("retry-ar-btn");
 const backBtn = document.getElementById("back-landing-btn");
 
-let activeModelConfig = { ...MODEL_CATALOG[DEFAULT_MODEL_ID], error: null };
+// Model & MindAR caches
+let queryOverrideConfig = null;
+let activeModelConfig = { ...TARGET_MODELS[0] };
+let mindBufferCache = null;
+let mindModulePromise = null;
+const modelCacheByPath = new Map();
+const modelPromiseByPath = new Map();
+let activeModelCache = null;
 
-// Cached GLB asset state (loaded once per model URL, reused across sessions)
-let modelLoadPromise = null;
-let loadedModelKey = null;
-let modelAssetCache = null; // { scene, mixer, actions, activeAction, clipNames, nativeHeight, baseScale }
+// Scanner state
+let scannerStream = null;
+let mindController = null;
+let scannerActive = false;
+let scannerSessionId = 0;
 
-// Three.js & WebXR runtime state
+// WebXR & Three.js state
 let renderer = null;
 let scene = null;
 let camera = null;
@@ -102,8 +135,8 @@ let hitTestSource = null;
 let activeAnchor = null;
 let anchorsSupported = false;
 let hasDomOverlay = false;
-let cancelRequested = false;
-let isStopping = false;
+let cancelXrRequested = false;
+let isStoppingXr = false;
 
 let isPlaced = false;
 let isDragging = false;
@@ -119,7 +152,7 @@ let baseScale = 0.12;
 let modelScale = 0.12;
 let modelYaw = 0;
 let currentClipName = "Idle";
-let initialPlacement = null; // { position: THREE.Vector3, yaw: number, scale: number }
+let initialPlacement = null;
 
 const clock = new THREE.Clock();
 
@@ -129,7 +162,7 @@ let tapCandidate = null;
 let lastRotateX = 0;
 let dragOffset = new THREE.Vector3();
 let dragMoved = false;
-let twoFingerStart = null; // { dist, scale }
+let twoFingerStart = null;
 
 function sanitizeRelativeAssetPath(raw, allowedExtensions) {
   if (!raw || typeof raw !== "string") return null;
@@ -142,9 +175,10 @@ function sanitizeRelativeAssetPath(raw, allowedExtensions) {
   ) {
     return null;
   }
-  const normalized = trimmed.startsWith("./") || trimmed.startsWith("/")
-    ? trimmed.replace(/^\/+/, "./")
-    : `./${trimmed}`;
+  const normalized =
+    trimmed.startsWith("./") || trimmed.startsWith("/")
+      ? trimmed.replace(/^\/+/, "./")
+      : `./${trimmed}`;
   const lower = normalized.split("?")[0].toLowerCase();
   if (!allowedExtensions.some((ext) => lower.endsWith(ext))) {
     return null;
@@ -152,49 +186,53 @@ function sanitizeRelativeAssetPath(raw, allowedExtensions) {
   return normalized;
 }
 
-function resolveModelFromQuery() {
+function findCatalogModelById(id) {
+  return Object.values(TARGET_MODELS).find((entry) => entry.id === id) || null;
+}
+
+function resolveModelOverrideFromQuery() {
   const params = new URLSearchParams(window.location.search);
   const modelParam = params.get("model");
-  const imageParam = params.get("image");
-  const nameParam = params.get("name");
-  const heightParam = params.get("height");
+  if (!modelParam) return null;
 
-  let config = { ...MODEL_CATALOG[DEFAULT_MODEL_ID], error: null };
+  const trimmed = modelParam.trim();
+  const catalogMatch = findCatalogModelById(trimmed);
+  let config = catalogMatch ? { ...catalogMatch, error: null } : null;
 
-  if (modelParam) {
-    const trimmed = modelParam.trim();
-    if (MODEL_CATALOG[trimmed]) {
-      config = { ...MODEL_CATALOG[trimmed], error: null };
+  if (!config) {
+    const safeModelPath = sanitizeRelativeAssetPath(trimmed, [".glb", ".gltf"]);
+    if (safeModelPath) {
+      const inferredName = safeModelPath
+        .split("/")
+        .pop()
+        .replace(/\.(glb|gltf)$/i, "")
+        .replace(/[-_]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      config = {
+        id: safeModelPath,
+        name: inferredName || "3D Model",
+        description:
+          "Scan a flat table, desk, or floor, then tap the ring to anchor this 3D model.",
+        credit: null,
+        modelPath: safeModelPath,
+        imagePath: null,
+        targetHeight: DEFAULT_TARGET_HEIGHT_M,
+        error: null,
+      };
     } else {
-      const safeModelPath = sanitizeRelativeAssetPath(trimmed, [".glb", ".gltf"]);
-      if (safeModelPath) {
-        const inferredName = safeModelPath
-          .split("/")
-          .pop()
-          .replace(/\.(glb|gltf)$/i, "")
-          .replace(/[-_]+/g, " ")
-          .replace(/\b\w/g, (c) => c.toUpperCase());
-        config = {
-          id: safeModelPath,
-          name: inferredName || "3D Model",
-          description:
-            "Scan a table, desk, or floor with your camera, then tap the surface ring to anchor this 3D model in place.",
-          credit: null,
-          modelPath: safeModelPath,
-          imagePath: null,
-          targetHeight: DEFAULT_TARGET_HEIGHT_M,
-          error: null,
-        };
-      } else {
-        config.error = `Unknown or invalid model parameter "${trimmed}" in QR link.`;
-      }
+      return {
+        ...TARGET_MODELS[0],
+        error: `Unknown or invalid model parameter "${trimmed}" in QR link.`,
+      };
     }
   }
 
+  const nameParam = params.get("name");
   if (nameParam && nameParam.trim()) {
     config.name = nameParam.trim().slice(0, 60);
   }
 
+  const imageParam = params.get("image");
   if (imageParam) {
     const safeImagePath = sanitizeRelativeAssetPath(imageParam, [
       ".png",
@@ -208,6 +246,7 @@ function resolveModelFromQuery() {
     }
   }
 
+  const heightParam = params.get("height");
   if (heightParam) {
     const parsedHeight = parseFloat(heightParam);
     if (Number.isFinite(parsedHeight) && parsedHeight >= 0.1 && parsedHeight <= 3.0) {
@@ -218,15 +257,28 @@ function resolveModelFromQuery() {
   return config;
 }
 
-function applyLandingModelMetadata() {
-  const { name, description, credit, imagePath } = activeModelConfig;
+function applyLandingMetadata() {
+  if (!queryOverrideConfig) {
+    document.title = "Hybrid WebAR";
+    brandTitle.textContent = "Hybrid WebAR";
+    heroTitle.textContent = "Scan an image to summon its 3D model";
+    heroCopy.textContent =
+      "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.";
+    permissionNote.textContent =
+      "Requires Google Chrome with WebXR & ARCore on Android over HTTPS. Fire Dragon model by vinish.dev (CC BY 4.0).";
+    modelPreviewImg.hidden = true;
+    defaultEmblem.hidden = false;
+    return;
+  }
+
+  const { name, description, credit, imagePath } = queryOverrideConfig;
   document.title = `${name} AR`;
   brandTitle.textContent = `${name} AR`;
   heroTitle.textContent = `Place ${name} in your world`;
   heroCopy.textContent = description;
 
   const baseNote =
-    "No printed marker required. Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
+    "Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
   permissionNote.textContent = credit ? `${baseNote} ${credit}` : baseNote;
 
   if (imagePath) {
@@ -246,9 +298,17 @@ function applyLandingModelMetadata() {
   }
 }
 
-function setStatus(status, label) {
-  statusPill.dataset.status = status;
-  statusText.textContent = label;
+function setStatus(pillEl, textEl, status, label) {
+  pillEl.dataset.status = status;
+  textEl.textContent = label;
+}
+
+function setXrStatus(status, label) {
+  setStatus(statusPill, statusText, status, label);
+}
+
+function setScannerStatus(status, label) {
+  setStatus(scannerStatusPill, scannerStatusText, status, label);
 }
 
 function clamp(val, min, max) {
@@ -264,6 +324,512 @@ function setInteractionMode(mode) {
       ? "Swipe with one finger to rotate, pinch with two to scale"
       : "Drag with one finger to move, pinch with two to scale";
 }
+
+function forceChromiumReflowRecovery() {
+  window.requestAnimationFrame(() => {
+    const prevDisplay = document.body.style.display;
+    document.body.style.display = "none";
+    void document.body.offsetHeight;
+    document.body.style.display = prevDisplay;
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+// ---------- Model Loading & Animation Caching ----------
+
+function createContactShadow(radius = 0.95) {
+  const shadowGeo = new THREE.CircleGeometry(radius, 36);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x080707,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+  shadow.position.y = 0.002;
+  return shadow;
+}
+
+function renderAnimationButtons(clipNames) {
+  animationRow.replaceChildren();
+  if (!clipNames || clipNames.length === 0) {
+    animationRow.hidden = true;
+    return;
+  }
+
+  animationRow.hidden = false;
+  const preferredDefault = clipNames.includes("Idle") ? "Idle" : clipNames[0];
+  if (!clipNames.includes(currentClipName)) {
+    currentClipName = preferredDefault;
+  }
+
+  clipNames.forEach((name) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip-btn";
+    if (name === currentClipName) {
+      btn.classList.add("is-active");
+    }
+    btn.dataset.clip = name;
+    btn.textContent = name;
+    btn.addEventListener("click", () => {
+      playModelClip(name);
+      animationRow.querySelectorAll("[data-clip]").forEach((item) => {
+        item.classList.toggle("is-active", item === btn);
+      });
+    });
+    animationRow.appendChild(btn);
+  });
+}
+
+function playModelClip(clipName) {
+  currentClipName = clipName;
+  if (!activeModelCache) return;
+  const { actions, activeAction, clipNames } = activeModelCache;
+  if (!clipNames.length) return;
+  const next = actions[clipName] || actions.Idle || Object.values(actions)[0];
+  if (!next || next === activeAction) return;
+
+  next.reset().play();
+  if (activeAction) {
+    activeAction.crossFadeTo(next, 0.28, false);
+  }
+  activeModelCache.activeAction = next;
+}
+
+async function ensureModelLoaded(modelConfig) {
+  const path = modelConfig.modelPath;
+  if (modelCacheByPath.has(path)) {
+    activeModelCache = modelCacheByPath.get(path);
+    renderAnimationButtons(activeModelCache.clipNames);
+    return activeModelCache;
+  }
+  if (modelPromiseByPath.has(path)) {
+    return modelPromiseByPath.get(path);
+  }
+
+  const loader = new GLTFLoader();
+  const promise = loader
+    .loadAsync(path)
+    .then((gltf) => {
+      const modelScene = gltf.scene || gltf.scenes[0];
+      modelScene.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(modelScene);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+
+      if (Math.abs(box.min.y) > 0.005) {
+        modelScene.position.y -= box.min.y;
+      }
+
+      const nativeHeight = size.y > 0.05 ? size.y : 1.0;
+      const computedBaseScale =
+        (modelConfig.targetHeight || DEFAULT_TARGET_HEIGHT_M) / nativeHeight;
+
+      const footprintRadius = Math.max(size.x, size.z, 0.4) * 0.24;
+      const shadow = createContactShadow(footprintRadius);
+      shadow.position.y = box.min.y + 0.002;
+      modelScene.add(shadow);
+
+      const mixer = new THREE.AnimationMixer(modelScene);
+      const actions = {};
+      const clipNames = [];
+      (gltf.animations || []).forEach((clip) => {
+        if (!clip.name) return;
+        actions[clip.name] = mixer.clipAction(clip);
+        clipNames.push(clip.name);
+      });
+
+      const entry = {
+        scene: modelScene,
+        mixer,
+        actions,
+        activeAction: null,
+        clipNames,
+        nativeHeight,
+        baseScale: computedBaseScale,
+      };
+
+      modelCacheByPath.set(path, entry);
+      activeModelCache = entry;
+      renderAnimationButtons(clipNames);
+      if (clipNames.length > 0) {
+        playModelClip(currentClipName);
+      }
+      return entry;
+    })
+    .catch((err) => {
+      modelPromiseByPath.delete(path);
+      throw err;
+    });
+
+  modelPromiseByPath.set(path, promise);
+  return promise;
+}
+
+function attachModelToRoot() {
+  if (!activeModelCache || !modelRoot) return;
+  if (activeModelCache.scene.parent !== modelRoot) {
+    modelRoot.clear();
+    modelRoot.add(activeModelCache.scene);
+  }
+}
+
+// ---------- Step 1: MindAR .mind Scanner ----------
+
+function applyTrackFocusAndExposure(stream) {
+  const [track] = stream.getVideoTracks();
+  if (
+    !track ||
+    typeof track.getCapabilities !== "function" ||
+    typeof track.applyConstraints !== "function"
+  ) {
+    return;
+  }
+  try {
+    const caps = track.getCapabilities();
+    const advanced = [];
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+      advanced.push({ focusMode: "continuous" });
+    }
+    if (
+      Array.isArray(caps.exposureMode) &&
+      caps.exposureMode.includes("continuous")
+    ) {
+      advanced.push({ exposureMode: "continuous" });
+    }
+    if (advanced.length > 0) {
+      track.applyConstraints({ advanced }).catch(() => {});
+    }
+  } catch (_err) {
+    // Ignore unsupported camera track capability queries.
+  }
+}
+
+async function fetchMindTargetsBuffer() {
+  if (mindBufferCache) return mindBufferCache.slice(0);
+  const res = await fetch(MIND_FILE_PATH, { cache: "default" });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} loading ${MIND_FILE_PATH}`);
+  }
+  const buf = await res.arrayBuffer();
+  if (!buf || buf.byteLength === 0) {
+    throw new Error("Empty targets.mind file");
+  }
+  mindBufferCache = buf;
+  return mindBufferCache.slice(0);
+}
+
+function loadMindARModule() {
+  if (!mindModulePromise) {
+    mindModulePromise = import("mindar-image");
+  }
+  return mindModulePromise;
+}
+
+function stopMindARScanner() {
+  scannerActive = false;
+
+  if (mindController) {
+    try {
+      mindController.stopProcessVideo();
+      mindController.dispose();
+    } catch (_err) {
+      // Ignore controller dispose errors.
+    }
+    mindController = null;
+  }
+
+  if (scannerStream) {
+    scannerStream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch (_err) {
+        // Ignore track stop errors.
+      }
+    });
+    scannerStream = null;
+  }
+
+  if (scannerVideo.srcObject) {
+    const tracks = scannerVideo.srcObject.getTracks?.() || [];
+    tracks.forEach((t) => {
+      try {
+        t.stop();
+      } catch (_err) {
+        // Ignore cleanup errors.
+      }
+    });
+    scannerVideo.srcObject = null;
+  }
+}
+
+function showScannerError(title, detail) {
+  stopMindARScanner();
+  scannerReticle.hidden = true;
+  detectedSheet.hidden = true;
+  scannerErrorTitle.textContent = title;
+  scannerErrorDetail.textContent = detail;
+  scannerErrorOverlay.hidden = false;
+  setScannerStatus("error", "Unavailable");
+}
+
+function exitScannerToLanding() {
+  scannerSessionId += 1;
+  stopMindARScanner();
+  scannerErrorOverlay.hidden = true;
+  detectedSheet.hidden = true;
+  scannerScreen.hidden = true;
+  scannerScreen.setAttribute("aria-hidden", "true");
+  landingScreen.hidden = false;
+  forceChromiumReflowRecovery();
+  startBtn.focus();
+}
+
+function handleTargetDetected(targetIndex) {
+  if (!scannerActive) return;
+
+  // Release MindAR camera immediately so ARCore/WebXR can claim the camera cleanly.
+  stopMindARScanner();
+  scannerReticle.hidden = true;
+  scannerErrorOverlay.hidden = true;
+
+  const targetConfig = TARGET_MODELS[targetIndex];
+  if (!targetConfig) {
+    detectedBadge.textContent = `Target #${targetIndex}`;
+    detectedTitle.textContent = "Unassigned image target";
+    detectedDetail.textContent = `No 3D model is configured for target #${targetIndex} in TARGET_MODELS.`;
+    detectedPreviewImg.hidden = true;
+    launchPlaneArBtn.disabled = true;
+    launchPlaneArBtn.textContent = "No model assigned";
+    detectedSheet.hidden = false;
+    setScannerStatus("error", "Unknown target");
+    return;
+  }
+
+  activeModelConfig = { ...targetConfig };
+  detectedBadge.textContent = `Target #${targetIndex} matched`;
+  detectedTitle.textContent = targetConfig.name;
+
+  if (targetConfig.imagePath) {
+    detectedPreviewImg.alt = `${targetConfig.name} preview`;
+    detectedPreviewImg.src = targetConfig.imagePath;
+    detectedPreviewImg.hidden = false;
+  } else {
+    detectedPreviewImg.hidden = true;
+  }
+
+  detectedDetail.textContent = "Loading 3D model…";
+  launchPlaneArBtn.disabled = true;
+  launchPlaneArBtn.textContent = "Loading model…";
+  detectedSheet.hidden = false;
+  setScannerStatus("tracking", `${targetConfig.name} found`);
+
+  const currentId = scannerSessionId;
+  ensureModelLoaded(activeModelConfig)
+    .then(() => {
+      if (currentId !== scannerSessionId) return;
+      detectedDetail.textContent =
+        "Model ready. Tap below to detect a flat table or floor and place it.";
+      launchPlaneArBtn.disabled = false;
+      launchPlaneArBtn.textContent = "Place in AR";
+      launchPlaneArBtn.focus();
+    })
+    .catch(() => {
+      if (currentId !== scannerSessionId) return;
+      detectedDetail.textContent = `Could not load ${activeModelConfig.modelPath}. Check your connection and try scanning again.`;
+      launchPlaneArBtn.disabled = true;
+      launchPlaneArBtn.textContent = "Model failed to load";
+    });
+}
+
+async function openRearCameraForScanner() {
+  const cw = window.innerWidth || 360;
+  const ch = window.innerHeight || 640;
+  const isPortrait = ch >= cw;
+
+  const hdConstraints = {
+    audio: false,
+    video: {
+      facingMode: { ideal: "environment" },
+      width: { ideal: isPortrait ? 960 : 1280 },
+      height: { ideal: isPortrait ? 1280 : 960 },
+      aspectRatio: { ideal: cw / ch },
+      frameRate: { ideal: 30, max: 60 },
+    },
+  };
+
+  try {
+    return await navigator.mediaDevices.getUserMedia(hdConstraints);
+  } catch (err) {
+    if (
+      err &&
+      (err.name === "OverconstrainedError" ||
+        err.name === "ConstraintNotSatisfiedError")
+    ) {
+      return navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: "environment" },
+      });
+    }
+    throw err;
+  }
+}
+
+async function diagnoseScannerCameraError(err) {
+  if (!window.isSecureContext) {
+    return {
+      title: "HTTPS required",
+      detail:
+        "Camera access requires HTTPS. Open the deployed HTTPS GitHub Pages URL on Android Chrome.",
+    };
+  }
+  if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+    return {
+      title: "Camera permission blocked",
+      detail:
+        "Allow Camera access in your browser site settings and tap Try again.",
+    };
+  }
+  if (navigator.permissions && typeof navigator.permissions.query === "function") {
+    try {
+      const perm = await navigator.permissions.query({ name: "camera" });
+      if (perm.state === "denied") {
+        return {
+          title: "Camera permission blocked",
+          detail:
+            "Camera access is blocked for this site. Allow Camera in Chrome site settings and tap Try again.",
+        };
+      }
+    } catch (_permErr) {
+      // Ignore unsupported permission query.
+    }
+  }
+  return {
+    title: "Unable to start scanner",
+    detail:
+      "Grant rear camera permission when prompted and ensure no other app is using the camera.",
+  };
+}
+
+async function startMindARScanner() {
+  const mySessionId = ++scannerSessionId;
+  stopMindARScanner();
+
+  landingScreen.hidden = true;
+  arHud.hidden = true;
+  arCanvasHost.hidden = true;
+  scannerScreen.hidden = false;
+  scannerScreen.setAttribute("aria-hidden", "false");
+  scannerErrorOverlay.hidden = true;
+  detectedSheet.hidden = true;
+  scannerReticle.hidden = false;
+  scannerCaption.textContent = "Point your camera at the target image";
+  setScannerStatus("scanning", "Starting camera…");
+
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    const { title, detail } = await diagnoseScannerCameraError(null);
+    showScannerError(title, detail);
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await openRearCameraForScanner();
+  } catch (err) {
+    if (mySessionId !== scannerSessionId) return;
+    const { title, detail } = await diagnoseScannerCameraError(err);
+    showScannerError(title, detail);
+    return;
+  }
+
+  if (mySessionId !== scannerSessionId) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+
+  scannerStream = stream;
+  applyTrackFocusAndExposure(stream);
+  scannerVideo.srcObject = stream;
+
+  await new Promise((resolve) => {
+    if (scannerVideo.readyState >= 1 && scannerVideo.videoWidth > 0) {
+      resolve();
+    } else {
+      scannerVideo.addEventListener("loadedmetadata", resolve, { once: true });
+    }
+  });
+
+  if (mySessionId !== scannerSessionId) return;
+
+  scannerVideo.width = scannerVideo.videoWidth;
+  scannerVideo.height = scannerVideo.videoHeight;
+  await scannerVideo.play().catch(() => {});
+
+  setScannerStatus("scanning", "Loading image recognizer…");
+
+  let mindModule;
+  let mindBuffer;
+  try {
+    [mindModule, mindBuffer] = await Promise.all([
+      loadMindARModule(),
+      fetchMindTargetsBuffer(),
+    ]);
+  } catch (_err) {
+    if (mySessionId !== scannerSessionId) return;
+    showScannerError(
+      "Scanner assets failed to load",
+      `Could not load ${MIND_FILE_PATH} or MindAR recognizer. Check your connection and tap Try again.`
+    );
+    return;
+  }
+
+  if (mySessionId !== scannerSessionId) return;
+
+  const { Controller } = mindModule;
+  scannerActive = true;
+
+  let detected = false;
+  mindController = new Controller({
+    inputWidth: scannerVideo.videoWidth,
+    inputHeight: scannerVideo.videoHeight,
+    maxTrack: 1,
+    warmupTolerance: 2,
+    missTolerance: 10,
+    onUpdate: (data) => {
+      if (!scannerActive || detected || mySessionId !== scannerSessionId) return;
+      if (data.type === "updateMatrix" && data.worldMatrix !== null) {
+        detected = true;
+        handleTargetDetected(data.targetIndex);
+      }
+    },
+  });
+
+  mindController.addImageTargetsFromBuffer(mindBuffer);
+  await mindController.dummyRun(scannerVideo);
+
+  if (!scannerActive || mySessionId !== scannerSessionId) return;
+
+  setScannerStatus("scanning", "Scanning image target…");
+  mindController.processVideo(scannerVideo);
+
+  const onVideoResize = () => {
+    if (!scannerActive || mySessionId !== scannerSessionId || !mindController) return;
+    if (
+      scannerVideo.videoWidth &&
+      scannerVideo.videoHeight &&
+      (scannerVideo.videoWidth !== mindController.inputWidth ||
+        scannerVideo.videoHeight !== mindController.inputHeight)
+    ) {
+      scannerVideo.removeEventListener("resize", onVideoResize);
+      startMindARScanner();
+    }
+  };
+  scannerVideo.addEventListener("resize", onVideoResize);
+}
+
+// ---------- Step 2: WebXR Plane-Based AR ----------
 
 function createReticle() {
   const group = new THREE.Group();
@@ -313,20 +879,6 @@ function createReticle() {
 
   group.visible = false;
   return group;
-}
-
-function createContactShadow(radius = 0.95) {
-  const shadowGeo = new THREE.CircleGeometry(radius, 36);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x080707,
-    transparent: true,
-    opacity: 0.28,
-    depthWrite: false,
-  });
-  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
-  shadow.position.y = 0.002;
-  return shadow;
 }
 
 function ensureThreeInitialized() {
@@ -382,131 +934,13 @@ function ensureThreeInitialized() {
   });
 }
 
-function renderAnimationButtons(clipNames) {
-  animationRow.replaceChildren();
-  if (!clipNames || clipNames.length === 0) {
-    animationRow.hidden = true;
-    return;
-  }
-
-  animationRow.hidden = false;
-  const preferredDefault = clipNames.includes("Idle") ? "Idle" : clipNames[0];
-  if (!clipNames.includes(currentClipName)) {
-    currentClipName = preferredDefault;
-  }
-
-  clipNames.forEach((name) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "chip-btn";
-    if (name === currentClipName) {
-      btn.classList.add("is-active");
-    }
-    btn.dataset.clip = name;
-    btn.textContent = name;
-    btn.addEventListener("click", () => {
-      playModelClip(name);
-      animationRow.querySelectorAll("[data-clip]").forEach((item) => {
-        item.classList.toggle("is-active", item === btn);
-      });
-    });
-    animationRow.appendChild(btn);
-  });
-}
-
-function playModelClip(clipName) {
-  currentClipName = clipName;
-  if (!modelAssetCache) return;
-  const { actions, activeAction, clipNames } = modelAssetCache;
-  if (!clipNames.length) return;
-  const next = actions[clipName] || actions.Idle || Object.values(actions)[0];
-  if (!next || next === activeAction) return;
-
-  next.reset().play();
-  if (activeAction) {
-    activeAction.crossFadeTo(next, 0.28, false);
-  }
-  modelAssetCache.activeAction = next;
-}
-
-async function ensureModelLoaded() {
-  const path = activeModelConfig.modelPath;
-  if (modelAssetCache && loadedModelKey === path) return modelAssetCache;
-  if (modelLoadPromise && loadedModelKey === path) return modelLoadPromise;
-
-  loadedModelKey = path;
-  const loader = new GLTFLoader();
-  modelLoadPromise = loader
-    .loadAsync(path)
-    .then((gltf) => {
-      const modelScene = gltf.scene || gltf.scenes[0];
-      modelScene.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(modelScene);
-      const size = new THREE.Vector3();
-      box.getSize(size);
-
-      // Ground model cleanly at Y=0 if its base sits slightly above/below zero.
-      if (Math.abs(box.min.y) > 0.005) {
-        modelScene.position.y -= box.min.y;
-      }
-
-      const nativeHeight = size.y > 0.05 ? size.y : 1.0;
-      baseScale = (activeModelConfig.targetHeight || DEFAULT_TARGET_HEIGHT_M) / nativeHeight;
-
-      const footprintRadius = Math.max(size.x, size.z, 0.4) * 0.24;
-      const shadow = createContactShadow(footprintRadius);
-      shadow.position.y = box.min.y + 0.002;
-      modelScene.add(shadow);
-
-      const mixer = new THREE.AnimationMixer(modelScene);
-      const actions = {};
-      const clipNames = [];
-      (gltf.animations || []).forEach((clip) => {
-        if (!clip.name) return;
-        actions[clip.name] = mixer.clipAction(clip);
-        clipNames.push(clip.name);
-      });
-
-      modelAssetCache = {
-        scene: modelScene,
-        mixer,
-        actions,
-        activeAction: null,
-        clipNames,
-        nativeHeight,
-        baseScale,
-      };
-
-      renderAnimationButtons(clipNames);
-      if (clipNames.length > 0) {
-        playModelClip(currentClipName);
-      }
-      return modelAssetCache;
-    })
-    .catch((err) => {
-      modelLoadPromise = null;
-      loadedModelKey = null;
-      throw err;
-    });
-
-  return modelLoadPromise;
-}
-
-function attachModelToRoot() {
-  if (!modelAssetCache || !modelRoot) return;
-  if (modelAssetCache.scene.parent !== modelRoot) {
-    modelRoot.clear();
-    modelRoot.add(modelAssetCache.scene);
-  }
-}
-
 function releaseAnchor() {
   anchorGeneration += 1;
   if (activeAnchor) {
     try {
       activeAnchor.delete();
     } catch (_err) {
-      // Ignore anchor deletion errors during cleanup.
+      // Ignore anchor deletion errors.
     }
     activeAnchor = null;
   }
@@ -576,7 +1010,7 @@ async function createAnchorFromPlacement(frame, referenceSpace, hit, position) {
 
   if (!newAnchor) return;
 
-  if (!isPlaced || !xrSession || isStopping || myGen !== anchorGeneration) {
+  if (!isPlaced || !xrSession || isStoppingXr || myGen !== anchorGeneration) {
     try {
       newAnchor.delete();
     } catch (_err) {
@@ -596,7 +1030,7 @@ async function createAnchorFromPlacement(frame, referenceSpace, hit, position) {
 }
 
 function placeModelAtPosition(frame, referenceSpace, hit, worldPos) {
-  if (!modelAssetCache || !anchorGroup || !modelRoot) return;
+  if (!activeModelCache || !anchorGroup || !modelRoot) return;
 
   attachModelToRoot();
 
@@ -607,7 +1041,7 @@ function placeModelAtPosition(frame, referenceSpace, hit, worldPos) {
     camWorldPos.z - worldPos.z
   );
 
-  baseScale = modelAssetCache.baseScale;
+  baseScale = activeModelCache.baseScale;
   modelScale = baseScale;
   modelYaw = initialYaw;
 
@@ -631,7 +1065,7 @@ function placeModelAtPosition(frame, referenceSpace, hit, worldPos) {
   surfaceHint.hidden = true;
   dragonControls.hidden = false;
   playModelClip(currentClipName);
-  setStatus("tracking", `${activeModelConfig.name} anchored`);
+  setXrStatus("tracking", `${activeModelConfig.name} anchored`);
 
   if (anchorsSupported) {
     createAnchorFromPlacement(frame, referenceSpace, hit, worldPos);
@@ -658,7 +1092,7 @@ function clearPlacementToScan() {
   dragonControls.hidden = true;
   surfaceHint.hidden = false;
   surfaceHintText.textContent = "Move your phone slowly over a flat table or floor";
-  setStatus("scanning", "Scanning surfaces…");
+  setXrStatus("scanning", "Scanning surfaces…");
 }
 
 function resetPlacedModel() {
@@ -677,15 +1111,15 @@ function resetPlacedModel() {
   if (anchorsSupported) {
     pendingReanchor = true;
   }
-  setStatus("tracking", `${activeModelConfig.name} reset`);
+  setXrStatus("tracking", `${activeModelConfig.name} reset`);
 }
 
 function renderXRFrame(timestamp, frame) {
-  if (document.hidden || !xrSession || isStopping) return;
+  if (document.hidden || !xrSession || isStoppingXr) return;
 
   const delta = Math.min(clock.getDelta(), 0.1);
-  if (modelAssetCache && isPlaced && anchorGroup && anchorGroup.visible) {
-    modelAssetCache.mixer.update(delta);
+  if (activeModelCache && isPlaced && anchorGroup && anchorGroup.visible) {
+    activeModelCache.mixer.update(delta);
   }
 
   if (!frame || !renderer) return;
@@ -698,8 +1132,7 @@ function renderXRFrame(timestamp, frame) {
 
   const viewerPose = frame.getViewerPose(referenceSpace);
   if (!viewerPose) {
-    // Preserve placed model and anchor during temporary tracking loss.
-    setStatus("scanning", "Tracking paused — move phone slowly");
+    setXrStatus("scanning", "Tracking paused — move phone slowly");
     renderer.render(scene, camera);
     return;
   }
@@ -719,7 +1152,6 @@ function renderXRFrame(timestamp, frame) {
         hitMatrix.decompose(tempPos, tempQuat, tempScale);
         surfaceNormal.set(0, 1, 0).applyQuaternion(tempQuat);
 
-        // Accept upward horizontal surfaces (tables, desks, floors); reject walls & ceilings.
         if (surfaceNormal.y >= HORIZONTAL_NORMAL_MIN_Y) {
           validHit = hit;
           validHitPos = tempPos.clone();
@@ -739,12 +1171,12 @@ function renderXRFrame(timestamp, frame) {
       lastValidHitPos = validHitPos;
       lastValidHitTime = timestamp;
       surfaceHintText.textContent = `Tap the ring to place ${activeModelConfig.name}`;
-      setStatus("scanning", "Surface ready");
+      setXrStatus("scanning", "Surface ready");
     } else {
       reticle.visible = false;
       surfaceHintText.textContent =
         "Move your phone slowly over a flat table or floor";
-      setStatus("scanning", "Scanning surfaces…");
+      setXrStatus("scanning", "Scanning surfaces…");
     }
 
     if (pendingPlacementTap) {
@@ -771,9 +1203,8 @@ function renderXRFrame(timestamp, frame) {
     if (activeAnchor && !isDragging) {
       const tracked = frame.trackedAnchors;
       if (tracked && !tracked.has(activeAnchor)) {
-        // Keep anchor intact while temporarily outside ARCore tracking.
         anchorGroup.visible = false;
-        setStatus("scanning", "Relocalizing anchor…");
+        setXrStatus("scanning", "Relocalizing anchor…");
       } else {
         const anchorPose = frame.getPose(activeAnchor.anchorSpace, referenceSpace);
         if (anchorPose) {
@@ -784,15 +1215,15 @@ function renderXRFrame(timestamp, frame) {
             anchorPose.transform.position.z
           );
           anchorGroup.quaternion.identity();
-          setStatus("tracking", `${activeModelConfig.name} anchored`);
+          setXrStatus("tracking", `${activeModelConfig.name} anchored`);
         } else {
           anchorGroup.visible = false;
-          setStatus("scanning", "Relocalizing anchor…");
+          setXrStatus("scanning", "Relocalizing anchor…");
         }
       }
     } else if (anchorGroup) {
       anchorGroup.visible = true;
-      setStatus(
+      setXrStatus(
         "tracking",
         isDragging ? `Moving ${activeModelConfig.name}` : `${activeModelConfig.name} anchored`
       );
@@ -802,8 +1233,10 @@ function renderXRFrame(timestamp, frame) {
   renderer.render(scene, camera);
 }
 
-function enterArUI() {
+function enterXrUI() {
   landingScreen.hidden = true;
+  scannerScreen.hidden = true;
+  scannerScreen.setAttribute("aria-hidden", "true");
   arCanvasHost.hidden = false;
   arCanvasHost.setAttribute("aria-hidden", "false");
   arHud.hidden = false;
@@ -814,17 +1247,7 @@ function enterArUI() {
   dragonControls.hidden = true;
 }
 
-function forceChromiumReflowRecovery() {
-  window.requestAnimationFrame(() => {
-    const prevDisplay = document.body.style.display;
-    document.body.style.display = "none";
-    void document.body.offsetHeight;
-    document.body.style.display = prevDisplay;
-    window.dispatchEvent(new Event("resize"));
-  });
-}
-
-function exitArUI() {
+function exitXrUI({ openScanner = false } = {}) {
   loadingOverlay.hidden = true;
   errorOverlay.hidden = true;
   dragonControls.hidden = true;
@@ -833,19 +1256,24 @@ function exitArUI() {
   arHud.setAttribute("aria-hidden", "true");
   arCanvasHost.hidden = true;
   arCanvasHost.setAttribute("aria-hidden", "true");
-  landingScreen.hidden = false;
-  forceChromiumReflowRecovery();
-  startBtn.focus();
+
+  if (openScanner) {
+    startMindARScanner();
+  } else {
+    landingScreen.hidden = false;
+    forceChromiumReflowRecovery();
+    startBtn.focus();
+  }
 }
 
-function showErrorModal(title, detail) {
+function showXrErrorModal(title, detail) {
   loadingOverlay.hidden = true;
   surfaceHint.hidden = true;
   dragonControls.hidden = true;
   errorTitle.textContent = title;
   errorDetail.textContent = detail;
   errorOverlay.hidden = false;
-  setStatus("error", "Unavailable");
+  setXrStatus("error", "Unavailable");
 }
 
 function cleanupSessionResources() {
@@ -886,31 +1314,30 @@ function resetRendererAfterXR() {
   renderer.clear();
 }
 
-function onSessionEnded() {
+function onXrSessionEnded() {
   if (xrSession) {
-    xrSession.removeEventListener("end", onSessionEnded);
+    xrSession.removeEventListener("end", onXrSessionEnded);
     xrSession = null;
   }
   cleanupSessionResources();
   resetRendererAfterXR();
-  isStopping = false;
+  isStoppingXr = false;
   if (errorOverlay.hidden) {
-    exitArUI();
+    exitXrUI();
   }
 }
 
-async function stopAR() {
-  if (isStopping) return;
-  isStopping = true;
-  cancelRequested = true;
+async function stopXR({ openScanner = false } = {}) {
+  if (isStoppingXr) return;
+  isStoppingXr = true;
+  cancelXrRequested = true;
 
-  // Cancel XR hit-tests and anchors before ending session so Android Chrome tears down cleanly.
   cleanupSessionResources();
 
   if (xrSession) {
     const session = xrSession;
     xrSession = null;
-    session.removeEventListener("end", onSessionEnded);
+    session.removeEventListener("end", onXrSessionEnded);
     try {
       await Promise.race([
         session.end(),
@@ -922,11 +1349,11 @@ async function stopAR() {
   }
 
   resetRendererAfterXR();
-  isStopping = false;
-  exitArUI();
+  isStoppingXr = false;
+  exitXrUI({ openScanner });
 }
 
-function describeSessionError(err) {
+function describeXrError(err) {
   if (!window.isSecureContext) {
     return {
       title: "HTTPS required",
@@ -936,9 +1363,16 @@ function describeSessionError(err) {
   }
   if (err && err.name === "NotAllowedError") {
     return {
-      title: "Camera permission required",
+      title: "AR permission required",
       detail:
         "Camera or AR access was denied. Allow Camera permission in Chrome site settings and tap Try again.",
+    };
+  }
+  if (err && err.name === "NotReadableError") {
+    return {
+      title: "Camera still busy",
+      detail:
+        "The camera is still finishing handoff from the image scanner. Wait a moment and tap Try again.",
     };
   }
   if (err && err.name === "NotSupportedError") {
@@ -955,8 +1389,8 @@ function describeSessionError(err) {
   };
 }
 
-async function onSessionStarted(session) {
-  if (cancelRequested || isStopping) {
+async function onXrSessionStarted(session) {
+  if (cancelXrRequested || isStoppingXr) {
     try {
       await session.end();
     } catch (_err) {
@@ -966,7 +1400,7 @@ async function onSessionStarted(session) {
   }
 
   xrSession = session;
-  session.addEventListener("end", onSessionEnded);
+  session.addEventListener("end", onXrSessionEnded);
 
   ensureThreeInitialized();
   renderer.xr.enabled = true;
@@ -990,14 +1424,8 @@ async function onSessionStarted(session) {
     });
   }
 
-  if (!modelAssetCache) {
-    loadingTitle.textContent = `Loading ${activeModelConfig.name}`;
-    loadingDetail.textContent =
-      "Preparing the 3D model for horizontal surface placement…";
-  }
-
-  await ensureModelLoaded();
-  if (cancelRequested || isStopping || xrSession !== session) return;
+  await ensureModelLoaded(activeModelConfig);
+  if (cancelXrRequested || isStoppingXr || xrSession !== session) return;
 
   attachModelToRoot();
   clock.getDelta();
@@ -1005,35 +1433,37 @@ async function onSessionStarted(session) {
   loadingOverlay.hidden = true;
   surfaceHint.hidden = false;
   dragonControls.hidden = true;
-  setStatus("scanning", "Scanning surfaces…");
+  setXrStatus("scanning", "Scanning surfaces…");
 
   renderer.setAnimationLoop(renderXRFrame);
 }
 
-function startAR() {
-  if (xrSession || isStopping) return;
+function launchPlaneARSession() {
+  if (xrSession || isStoppingXr) return;
+
+  stopMindARScanner();
 
   if (activeModelConfig.error) {
-    enterArUI();
-    showErrorModal("Invalid QR model link", activeModelConfig.error);
+    enterXrUI();
+    showXrErrorModal("Invalid QR model link", activeModelConfig.error);
     return;
   }
 
   if (!window.isSecureContext || !("xr" in navigator)) {
-    enterArUI();
-    const { title, detail } = describeSessionError({ name: "NotSupportedError" });
-    showErrorModal(title, detail);
+    enterXrUI();
+    const { title, detail } = describeXrError({ name: "NotSupportedError" });
+    showXrErrorModal(title, detail);
     return;
   }
 
-  cancelRequested = false;
-  enterArUI();
+  cancelXrRequested = false;
+  enterXrUI();
   loadingTitle.textContent = "Starting WebXR";
   loadingDetail.textContent =
-    "Allow camera access and AR services when prompted.";
-  setStatus("scanning", "Starting AR…");
+    "Allow AR services when prompted to scan horizontal surfaces.";
+  setXrStatus("scanning", "Starting AR…");
 
-  const modelPromise = ensureModelLoaded().catch(() => null);
+  const modelPromise = ensureModelLoaded(activeModelConfig).catch(() => null);
 
   navigator.xr
     .requestSession("immersive-ar", {
@@ -1049,23 +1479,25 @@ function startAR() {
         } catch (_err) {
           // Ignore close error.
         }
-        if (!cancelRequested) {
-          enterArUI();
-          showErrorModal(
+        if (!cancelXrRequested) {
+          enterXrUI();
+          showXrErrorModal(
             "3D model failed to load",
             `Could not load ${activeModelConfig.modelPath}. Check your connection and tap Try again.`
           );
         }
         return;
       }
-      await onSessionStarted(session);
+      await onXrSessionStarted(session);
     })
     .catch((err) => {
-      if (cancelRequested) return;
-      const { title, detail } = describeSessionError(err);
-      showErrorModal(title, detail);
+      if (cancelXrRequested) return;
+      const { title, detail } = describeXrError(err);
+      showXrErrorModal(title, detail);
     });
 }
+
+// ---------- Gesture Handling inside WebXR ----------
 
 function initTwoFingerPinch() {
   const pts = Array.from(activePointers.values());
@@ -1085,7 +1517,7 @@ function setupGestures() {
   });
 
   arHud.addEventListener("pointerdown", (event) => {
-    if (!xrSession || isStopping || !loadingOverlay.hidden || !errorOverlay.hidden) {
+    if (!xrSession || isStoppingXr || !loadingOverlay.hidden || !errorOverlay.hidden) {
       return;
     }
     if (event.target.closest(".hud-interactive")) return;
@@ -1093,7 +1525,7 @@ function setupGestures() {
     try {
       arHud.setPointerCapture(event.pointerId);
     } catch (_err) {
-      // Ignore pointer capture errors on browsers without capture support.
+      // Ignore pointer capture errors.
     }
 
     activePointers.set(event.pointerId, {
@@ -1256,22 +1688,43 @@ function setupGestures() {
   arHud.addEventListener("pointercancel", handlePointerEnd);
 }
 
+// ---------- Wiring & Startup Checks ----------
+
+function startWorkflow() {
+  if (queryOverrideConfig) {
+    activeModelConfig = { ...queryOverrideConfig };
+    launchPlaneARSession();
+  } else {
+    startMindARScanner();
+  }
+}
+
 function setupControls() {
+  startBtn.addEventListener("click", startWorkflow);
+
+  // Step 1 scanner controls
+  stopScannerBtn.addEventListener("click", exitScannerToLanding);
+  rescanBtn.addEventListener("click", startMindARScanner);
+  launchPlaneArBtn.addEventListener("click", launchPlaneARSession);
+  scannerRetryBtn.addEventListener("click", startMindARScanner);
+  scannerBackBtn.addEventListener("click", exitScannerToLanding);
+
+  // Step 2 WebXR controls
   modeRotateBtn.addEventListener("click", () => setInteractionMode("rotate"));
   modeMoveBtn.addEventListener("click", () => setInteractionMode("move"));
   resetBtn.addEventListener("click", resetPlacedModel);
   repositionBtn.addEventListener("click", clearPlacementToScan);
 
-  startBtn.addEventListener("click", startAR);
-  retryBtn.addEventListener("click", startAR);
-  stopBtn.addEventListener("click", stopAR);
-  cancelStartBtn.addEventListener("click", stopAR);
-  backBtn.addEventListener("click", stopAR);
+  rescanFromXrBtn.addEventListener("click", () => stopXR({ openScanner: true }));
+  stopBtn.addEventListener("click", () => stopXR({ openScanner: false }));
+  cancelStartBtn.addEventListener("click", () => stopXR({ openScanner: false }));
+  backBtn.addEventListener("click", () => stopXR({ openScanner: false }));
+  retryBtn.addEventListener("click", launchPlaneARSession);
 }
 
-async function checkWebXRSupport() {
-  if (activeModelConfig.error) {
-    contextWarning.textContent = activeModelConfig.error;
+async function checkBrowserCapabilities() {
+  if (queryOverrideConfig && queryOverrideConfig.error) {
+    contextWarning.textContent = queryOverrideConfig.error;
     contextWarning.hidden = false;
     startBtn.textContent = "Invalid QR link";
     startBtn.disabled = true;
@@ -1280,7 +1733,7 @@ async function checkWebXRSupport() {
 
   if (!window.isSecureContext) {
     contextWarning.textContent =
-      "WebXR requires HTTPS. Open this page via your HTTPS GitHub Pages link on Android Chrome.";
+      "WebAR requires HTTPS. Open this page via your HTTPS GitHub Pages link on Android Chrome.";
     contextWarning.hidden = false;
     startBtn.textContent = "HTTPS required";
     startBtn.disabled = true;
@@ -1310,7 +1763,11 @@ async function checkWebXRSupport() {
     startBtn.disabled = false;
     startBtn.textContent = "Start AR";
 
-    ensureModelLoaded().catch(() => {});
+    // Preload targets.mind (and query model if specified) quietly in background.
+    fetchMindTargetsBuffer().catch(() => {});
+    if (queryOverrideConfig) {
+      ensureModelLoaded(queryOverrideConfig).catch(() => {});
+    }
   } catch (_err) {
     contextWarning.textContent =
       "Could not verify WebXR support in this browser. Open this link in Google Chrome on Android.";
@@ -1321,9 +1778,9 @@ async function checkWebXRSupport() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  activeModelConfig = resolveModelFromQuery();
-  applyLandingModelMetadata();
+  queryOverrideConfig = resolveModelOverrideFromQuery();
+  applyLandingMetadata();
   setupControls();
   setupGestures();
-  checkWebXRSupport();
+  checkBrowserCapabilities();
 });
