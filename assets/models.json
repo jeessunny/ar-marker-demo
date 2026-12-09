@@ -1,0 +1,13 @@
+[
+  {
+    "id": "fire-dragon",
+    "name": "Fire Dragon",
+    "description": "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.",
+    "credit": "Fire Dragon model by vinish.dev (CC BY 4.0).",
+    "mindPath": "./assets/targets.mind",
+    "targetIndex": 0,
+    "modelPath": "./assets/fire-dragon.glb",
+    "imagePath": null,
+    "targetHeight": 0.45
+  }
+]

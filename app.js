@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const MIND_FILE_PATH = "./assets/targets.mind";
+const MODELS_MANIFEST_PATH = "./assets/models.json";
+const DEFAULT_MIND_FILE_PATH = "./assets/targets.mind";
 const DEFAULT_TARGET_HEIGHT_M = 0.45;
 const MIN_SCALE_FACTOR = 0.25;
 const MAX_SCALE_FACTOR = 6.0;
@@ -14,22 +15,23 @@ const TAP_MAX_DURATION_MS = 450;
 const SESSION_END_TIMEOUT_MS = 900;
 
 /**
- * Target-index mapping for multi-image .mind files.
- * Index 0..N corresponds to compiled targets inside ./assets/targets.mind.
- * Add entries here as you compile additional images & models into targets.mind.
+ * Fallback model catalog used only if ./assets/models.json cannot be fetched.
+ * Add entries to ./assets/models.json to support multiple .mind files & .glb models.
  */
-const TARGET_MODELS = {
-  0: {
+const DEFAULT_MODEL_ENTRIES = [
+  {
     id: "fire-dragon",
     name: "Fire Dragon",
     description:
       "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.",
     credit: "Fire Dragon model by vinish.dev (CC BY 4.0).",
+    mindPath: DEFAULT_MIND_FILE_PATH,
+    targetIndex: 0,
     modelPath: "./assets/fire-dragon.glb",
     imagePath: null,
-    targetHeight: 0.45,
+    targetHeight: DEFAULT_TARGET_HEIGHT_M,
   },
-};
+];
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tempPos = new THREE.Vector3();
@@ -108,8 +110,11 @@ const backBtn = document.getElementById("back-landing-btn");
 
 // Model & MindAR caches
 let queryOverrideConfig = null;
-let activeModelConfig = { ...TARGET_MODELS[0] };
-let mindBufferCache = null;
+let manifestEntries = [...DEFAULT_MODEL_ENTRIES];
+let manifestLoadPromise = null;
+let activeModelConfig = { ...DEFAULT_MODEL_ENTRIES[0] };
+let mergedTargetsCache = null;
+let mergedTargetsPromise = null;
 let mindModulePromise = null;
 const modelCacheByPath = new Map();
 const modelPromiseByPath = new Map();
@@ -186,8 +191,103 @@ function sanitizeRelativeAssetPath(raw, allowedExtensions) {
   return normalized;
 }
 
+function normalizeModelEntry(raw, fallbackIndex = 0) {
+  if (!raw || typeof raw !== "object") return null;
+
+  const modelPath = sanitizeRelativeAssetPath(raw.modelPath, [".glb", ".gltf"]);
+  const mindPath = sanitizeRelativeAssetPath(
+    raw.mindPath || DEFAULT_MIND_FILE_PATH,
+    [".mind"]
+  );
+  if (!modelPath || !mindPath) return null;
+
+  const imagePath = raw.imagePath
+    ? sanitizeRelativeAssetPath(raw.imagePath, [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".svg",
+      ])
+    : null;
+
+  const targetIndex =
+    Number.isInteger(raw.targetIndex) && raw.targetIndex >= 0
+      ? raw.targetIndex
+      : 0;
+  const parsedHeight = Number(raw.targetHeight);
+  const targetHeight =
+    Number.isFinite(parsedHeight) && parsedHeight > 0.02 && parsedHeight < 10
+      ? parsedHeight
+      : DEFAULT_TARGET_HEIGHT_M;
+
+  const inferredName = modelPath
+    .split("/")
+    .pop()
+    .replace(/\.(glb|gltf)$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+  return {
+    id:
+      typeof raw.id === "string" && raw.id.trim()
+        ? raw.id.trim()
+        : `model-${fallbackIndex}`,
+    name:
+      typeof raw.name === "string" && raw.name.trim()
+        ? raw.name.trim()
+        : inferredName || "3D Model",
+    description:
+      typeof raw.description === "string" && raw.description.trim()
+        ? raw.description.trim()
+        : "Scan a flat table, desk, or floor, then tap the ring to anchor this 3D model.",
+    credit:
+      typeof raw.credit === "string" && raw.credit.trim()
+        ? raw.credit.trim()
+        : null,
+    mindPath,
+    targetIndex,
+    modelPath,
+    imagePath,
+    targetHeight,
+  };
+}
+
+async function loadModelManifest() {
+  if (manifestLoadPromise) return manifestLoadPromise;
+
+  manifestLoadPromise = (async () => {
+    try {
+      const res = await fetch(MODELS_MANIFEST_PATH, { cache: "no-cache" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (!Array.isArray(data)) {
+        throw new Error("models.json must be a JSON array");
+      }
+      const normalized = data
+        .map((entry, idx) => normalizeModelEntry(entry, idx))
+        .filter(Boolean);
+      if (normalized.length > 0) {
+        manifestEntries = normalized;
+        mergedTargetsCache = null;
+        mergedTargetsPromise = null;
+        if (!queryOverrideConfig) {
+          activeModelConfig = { ...manifestEntries[0] };
+        }
+      }
+    } catch (_err) {
+      manifestEntries = [...DEFAULT_MODEL_ENTRIES];
+    }
+    return manifestEntries;
+  })();
+
+  return manifestLoadPromise;
+}
+
 function findCatalogModelById(id) {
-  return Object.values(TARGET_MODELS).find((entry) => entry.id === id) || null;
+  return manifestEntries.find((entry) => entry.id === id) || null;
 }
 
 function resolveModelOverrideFromQuery() {
@@ -220,8 +320,9 @@ function resolveModelOverrideFromQuery() {
         error: null,
       };
     } else {
+      const fallback = manifestEntries[0] || DEFAULT_MODEL_ENTRIES[0];
       return {
-        ...TARGET_MODELS[0],
+        ...fallback,
         error: `Unknown or invalid model parameter "${trimmed}" in QR link.`,
       };
     }
@@ -264,8 +365,12 @@ function applyLandingMetadata() {
     heroTitle.textContent = "Scan an image to summon its 3D model";
     heroCopy.textContent =
       "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.";
-    permissionNote.textContent =
-      "Requires Google Chrome with WebXR & ARCore on Android over HTTPS. Fire Dragon model by vinish.dev (CC BY 4.0).";
+    const credits = [
+      ...new Set(manifestEntries.map((entry) => entry.credit).filter(Boolean)),
+    ];
+    permissionNote.textContent = credits.length
+      ? `Requires Google Chrome with WebXR & ARCore on Android over HTTPS. ${credits.join(" ")}`
+      : "Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
     modelPreviewImg.hidden = true;
     defaultEmblem.hidden = false;
     return;
@@ -507,18 +612,107 @@ function applyTrackFocusAndExposure(stream) {
   }
 }
 
-async function fetchMindTargetsBuffer() {
-  if (mindBufferCache) return mindBufferCache.slice(0);
-  const res = await fetch(MIND_FILE_PATH, { cache: "default" });
+async function fetchSingleMindFile(mindPath) {
+  const res = await fetch(mindPath, { cache: "default" });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} loading ${MIND_FILE_PATH}`);
+    throw new Error(`HTTP ${res.status} loading ${mindPath}`);
   }
   const buf = await res.arrayBuffer();
   if (!buf || buf.byteLength === 0) {
-    throw new Error("Empty targets.mind file");
+    throw new Error(`Empty .mind file: ${mindPath}`);
   }
-  mindBufferCache = buf;
-  return mindBufferCache.slice(0);
+  return buf;
+}
+
+async function prepareMindTargets(mindModule) {
+  await loadModelManifest();
+  if (mergedTargetsCache) {
+    return {
+      buffer: mergedTargetsCache.buffer.slice(0),
+      targets: mergedTargetsCache.targets,
+    };
+  }
+  if (!mergedTargetsPromise) {
+    mergedTargetsPromise = (async () => {
+      const entries =
+        manifestEntries.length > 0 ? manifestEntries : DEFAULT_MODEL_ENTRIES;
+      const uniquePaths = [...new Set(entries.map((entry) => entry.mindPath))];
+      const rawEntries = await Promise.all(
+        uniquePaths.map(async (path) => [path, await fetchSingleMindFile(path)])
+      );
+      const rawByPath = new Map(rawEntries);
+
+      const { Compiler } = mindModule;
+      const decodeCompiler = new Compiler();
+      const decodedByPath = new Map();
+      for (const [path, buf] of rawByPath.entries()) {
+        const parsed = decodeCompiler.importData(buf);
+        if (!Array.isArray(parsed) || parsed.length === 0) {
+          throw new Error(`No image targets found in ${path}`);
+        }
+        decodedByPath.set(path, parsed);
+      }
+
+      if (entries.length === 1 && uniquePaths.length === 1) {
+        const onlyEntry = entries[0];
+        const fileTargets = decodedByPath.get(onlyEntry.mindPath);
+        if (
+          onlyEntry.targetIndex < 0 ||
+          onlyEntry.targetIndex >= fileTargets.length
+        ) {
+          throw new Error(
+            `Target index ${onlyEntry.targetIndex} not found in ${onlyEntry.mindPath}`
+          );
+        }
+        if (fileTargets.length === 1 && onlyEntry.targetIndex === 0) {
+          mergedTargetsCache = {
+            buffer: rawByPath.get(onlyEntry.mindPath),
+            targets: [onlyEntry],
+          };
+          return mergedTargetsCache;
+        }
+      }
+
+      const mergedDataList = [];
+      const resolvedTargets = [];
+      for (const entry of entries) {
+        const fileTargets = decodedByPath.get(entry.mindPath);
+        if (
+          !fileTargets ||
+          entry.targetIndex < 0 ||
+          entry.targetIndex >= fileTargets.length
+        ) {
+          throw new Error(
+            `Target index ${entry.targetIndex} not found in ${entry.mindPath} (${fileTargets ? fileTargets.length : 0} target(s) available)`
+          );
+        }
+        mergedDataList.push(fileTargets[entry.targetIndex]);
+        resolvedTargets.push(entry);
+      }
+
+      const mergeCompiler = new Compiler();
+      mergeCompiler.data = mergedDataList;
+      const exported = mergeCompiler.exportData();
+      const mergedBuffer = exported.buffer.slice(
+        exported.byteOffset,
+        exported.byteOffset + exported.byteLength
+      );
+      mergedTargetsCache = {
+        buffer: mergedBuffer,
+        targets: resolvedTargets,
+      };
+      return mergedTargetsCache;
+    })().catch((err) => {
+      mergedTargetsPromise = null;
+      throw err;
+    });
+  }
+
+  const result = await mergedTargetsPromise;
+  return {
+    buffer: result.buffer.slice(0),
+    targets: result.targets,
+  };
 }
 
 function loadMindARModule() {
@@ -587,7 +781,7 @@ function exitScannerToLanding() {
   startBtn.focus();
 }
 
-function handleTargetDetected(targetIndex) {
+function handleTargetDetected(targetIndex, resolvedTargets) {
   if (!scannerActive) return;
 
   // Release MindAR camera immediately so ARCore/WebXR can claim the camera cleanly.
@@ -595,11 +789,13 @@ function handleTargetDetected(targetIndex) {
   scannerReticle.hidden = true;
   scannerErrorOverlay.hidden = true;
 
-  const targetConfig = TARGET_MODELS[targetIndex];
+  const targetConfig =
+    (Array.isArray(resolvedTargets) && resolvedTargets[targetIndex]) ||
+    manifestEntries[targetIndex];
   if (!targetConfig) {
     detectedBadge.textContent = `Target #${targetIndex}`;
     detectedTitle.textContent = "Unassigned image target";
-    detectedDetail.textContent = `No 3D model is configured for target #${targetIndex} in TARGET_MODELS.`;
+    detectedDetail.textContent = `No 3D model is configured for target #${targetIndex} in ${MODELS_MANIFEST_PATH}.`;
     detectedPreviewImg.hidden = true;
     launchPlaneArBtn.disabled = true;
     launchPlaneArBtn.textContent = "No model assigned";
@@ -609,15 +805,23 @@ function handleTargetDetected(targetIndex) {
   }
 
   activeModelConfig = { ...targetConfig };
-  detectedBadge.textContent = `Target #${targetIndex} matched`;
+  const mindBasename = targetConfig.mindPath.split("/").pop();
+  detectedBadge.textContent = `${mindBasename} · #${targetConfig.targetIndex}`;
   detectedTitle.textContent = targetConfig.name;
 
   if (targetConfig.imagePath) {
     detectedPreviewImg.alt = `${targetConfig.name} preview`;
-    detectedPreviewImg.src = targetConfig.imagePath;
+    detectedPreviewImg.onload = () => {
+      detectedPreviewImg.hidden = false;
+    };
+    detectedPreviewImg.onerror = () => {
+      detectedPreviewImg.hidden = true;
+    };
     detectedPreviewImg.hidden = false;
+    detectedPreviewImg.src = targetConfig.imagePath;
   } else {
     detectedPreviewImg.hidden = true;
+    detectedPreviewImg.removeAttribute("src");
   }
 
   detectedDetail.textContent = "Loading 3D model…";
@@ -770,17 +974,17 @@ async function startMindARScanner() {
   setScannerStatus("scanning", "Loading image recognizer…");
 
   let mindModule;
-  let mindBuffer;
+  let preparedTargets;
   try {
-    [mindModule, mindBuffer] = await Promise.all([
-      loadMindARModule(),
-      fetchMindTargetsBuffer(),
-    ]);
-  } catch (_err) {
+    mindModule = await loadMindARModule();
+    preparedTargets = await prepareMindTargets(mindModule);
+  } catch (err) {
     if (mySessionId !== scannerSessionId) return;
     showScannerError(
       "Scanner assets failed to load",
-      `Could not load ${MIND_FILE_PATH} or MindAR recognizer. Check your connection and tap Try again.`
+      err?.message
+        ? `${err.message}. Check your .mind files in ${MODELS_MANIFEST_PATH} and tap Try again.`
+        : "Could not load .mind targets or MindAR recognizer. Check your connection and tap Try again."
     );
     return;
   }
@@ -788,6 +992,7 @@ async function startMindARScanner() {
   if (mySessionId !== scannerSessionId) return;
 
   const { Controller } = mindModule;
+  const resolvedTargets = preparedTargets.targets;
   scannerActive = true;
 
   let detected = false;
@@ -801,12 +1006,12 @@ async function startMindARScanner() {
       if (!scannerActive || detected || mySessionId !== scannerSessionId) return;
       if (data.type === "updateMatrix" && data.worldMatrix !== null) {
         detected = true;
-        handleTargetDetected(data.targetIndex);
+        handleTargetDetected(data.targetIndex, resolvedTargets);
       }
     },
   });
 
-  mindController.addImageTargetsFromBuffer(mindBuffer);
+  mindController.addImageTargetsFromBuffer(preparedTargets.buffer);
   await mindController.dummyRun(scannerVideo);
 
   if (!scannerActive || mySessionId !== scannerSessionId) return;
@@ -1763,8 +1968,10 @@ async function checkBrowserCapabilities() {
     startBtn.disabled = false;
     startBtn.textContent = "Start AR";
 
-    // Preload targets.mind (and query model if specified) quietly in background.
-    fetchMindTargetsBuffer().catch(() => {});
+    // Preload MindAR + .mind targets (and query model if specified) quietly in background.
+    loadMindARModule()
+      .then((mod) => prepareMindTargets(mod))
+      .catch(() => {});
     if (queryOverrideConfig) {
       ensureModelLoaded(queryOverrideConfig).catch(() => {});
     }
@@ -1777,10 +1984,12 @@ async function checkBrowserCapabilities() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  queryOverrideConfig = resolveModelOverrideFromQuery();
+document.addEventListener("DOMContentLoaded", async () => {
   applyLandingMetadata();
   setupControls();
   setupGestures();
-  checkBrowserCapabilities();
+  await loadModelManifest();
+  queryOverrideConfig = resolveModelOverrideFromQuery();
+  applyLandingMetadata();
+  await checkBrowserCapabilities();
 });
