@@ -41,9 +41,9 @@
         <header class="brand-bar">
           <div class="brand-identity">
             <span class="brand-crest" aria-hidden="true"></span>
-            <span id="brand-title" class="brand-name">Hybrid WebAR</span>
+            <span id="brand-title" class="brand-name">Fire Dragon AR</span>
           </div>
-          <span class="scale-tag">Scan + Plane AR</span>
+          <span id="brand-mode-tag" class="scale-tag">Plane + Marker AR</span>
         </header>
 
         <section class="hero-block" aria-labelledby="hero-title">
@@ -192,6 +192,14 @@
           >
             Checking WebXR support…
           </button>
+          <button
+            id="start-marker-ar-btn"
+            class="btn-secondary"
+            type="button"
+            disabled
+          >
+            Start Dragon Marker AR
+          </button>
           <p id="permission-note" class="permission-note">
             Requires Google Chrome with WebXR &amp; ARCore on Android over HTTPS.
             Fire Dragon model by vinish.dev (CC BY 4.0).
@@ -283,6 +291,149 @@
                 Try again
               </button>
               <button id="scanner-back-btn" class="btn-secondary" type="button">
+                Back
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mode 2: Live MindAR Dragon Marker-Based AR -->
+    <section
+      id="marker-ar-screen"
+      class="scanner-screen"
+      hidden
+      aria-hidden="true"
+    >
+      <video
+        id="marker-video"
+        class="scanner-video"
+        autoplay
+        muted
+        playsinline
+      ></video>
+
+      <canvas
+        id="marker-ar-canvas"
+        class="marker-ar-canvas"
+        aria-hidden="true"
+      ></canvas>
+
+      <div class="scanner-overlay">
+        <header class="hud-top">
+          <div
+            id="marker-status-pill"
+            class="status-pill"
+            data-status="scanning"
+          >
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="marker-status-text">Searching for dragon marker</span>
+          </div>
+
+          <button id="stop-marker-ar-btn" class="btn-stop" type="button">
+            Stop AR
+          </button>
+        </header>
+
+        <div id="marker-reticle" class="scanning-indicator" role="status">
+          <div class="reticle-box" aria-hidden="true">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+          </div>
+          <p id="marker-caption" class="scanning-caption">
+            Point your camera at the printed dragon marker
+          </p>
+        </div>
+
+        <section
+          id="marker-controls"
+          class="dragon-controls marker-controls"
+          hidden
+          aria-label="Dragon Marker AR controls"
+        >
+          <p id="marker-controls-hint" class="gesture-hint">
+            Dragon locked above printed marker · Adjust pose, size or height
+          </p>
+
+          <div
+            id="marker-animation-row"
+            class="control-row"
+            role="group"
+            aria-label="Dragon marker animations"
+          ></div>
+
+          <div class="control-row" role="group" aria-label="Marker pose, size and height">
+            <button
+              id="marker-pose-table-btn"
+              class="chip-btn is-active"
+              type="button"
+              data-pose="table"
+            >
+              Table
+            </button>
+            <button
+              id="marker-pose-upright-btn"
+              class="chip-btn"
+              type="button"
+              data-pose="upright"
+            >
+              Upright
+            </button>
+            <span class="control-divider" aria-hidden="true"></span>
+            <button
+              id="marker-scale-down-btn"
+              class="chip-btn"
+              type="button"
+              aria-label="Decrease dragon size"
+            >
+              Size −
+            </button>
+            <button
+              id="marker-scale-up-btn"
+              class="chip-btn"
+              type="button"
+              aria-label="Increase dragon size"
+            >
+              Size +
+            </button>
+            <button
+              id="marker-height-down-btn"
+              class="chip-btn"
+              type="button"
+              aria-label="Lower dragon height"
+            >
+              Height −
+            </button>
+            <button
+              id="marker-height-up-btn"
+              class="chip-btn"
+              type="button"
+              aria-label="Raise dragon height"
+            >
+              Height +
+            </button>
+            <button
+              id="marker-reset-btn"
+              class="chip-btn chip-action"
+              type="button"
+            >
+              Reset
+            </button>
+          </div>
+        </section>
+
+        <div id="marker-error-overlay" class="modal-backdrop" hidden>
+          <div class="modal-card" role="alertdialog" aria-labelledby="marker-error-title">
+            <h2 id="marker-error-title" class="modal-title">Dragon Marker AR unavailable</h2>
+            <p id="marker-error-detail" class="modal-text"></p>
+            <div class="modal-actions">
+              <button id="marker-retry-btn" class="btn-primary" type="button">
+                Try again
+              </button>
+              <button id="marker-back-btn" class="btn-secondary" type="button">
                 Back
               </button>
             </div>

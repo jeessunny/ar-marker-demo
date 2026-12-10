@@ -256,8 +256,13 @@ body.ar-active {
   font-size: 0.95rem;
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   background-color: #302926;
+}
+
+.btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-primary:focus-visible,
@@ -280,9 +285,20 @@ body.ar-active {
 .scanner-video {
   position: absolute;
   inset: 0;
+  z-index: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
+}
+
+.marker-ar-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
   display: block;
 }
 
@@ -579,6 +595,10 @@ body.ar-active {
 .chip-action {
   border-color: rgba(226, 139, 59, 0.45);
   color: #f3b87d;
+}
+
+.marker-controls {
+  margin-top: auto;
 }
 
 /* Loading & Error Modals */

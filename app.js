@@ -4,6 +4,37 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const MODELS_MANIFEST_PATH = "./assets/models.json";
 const DEFAULT_MIND_FILE_PATH = "./assets/targets.mind";
 const DEFAULT_TARGET_HEIGHT_M = 0.45;
+
+/**
+ * Adjustable configuration for Dragon Marker AR mode (live image tracking above targets.mind).
+ * Coordinates use MindAR normalized target units (1.0 = width of printed square marker,
+ * +X right, +Y top of card, +Z straight out from the printed marker surface).
+ */
+const DRAGON_MARKER_CONFIG = {
+  id: "fire-dragon-marker",
+  name: "Fire Dragon",
+  mindPath: DEFAULT_MIND_FILE_PATH,
+  targetIndex: 0,
+  modelPath: "./assets/fire-dragon.glb",
+  targetHeight: 1.2,
+  defaultPose: "table",
+  scaleStep: 0.2,
+  minScaleMultiplier: 0.45,
+  maxScaleMultiplier: 2.2,
+  heightStep: 0.08,
+  minHeightOffset: 0.0,
+  maxHeightOffset: 0.65,
+  poses: {
+    table: {
+      position: { x: 0, y: 0, z: 0.05 },
+      rotationDeg: { x: 90, y: 0, z: 0 },
+    },
+    upright: {
+      position: { x: 0, y: -0.35, z: 0.05 },
+      rotationDeg: { x: 0, y: 0, z: 0 },
+    },
+  },
+};
 const MIN_SCALE_FACTOR = 0.25;
 const MAX_SCALE_FACTOR = 6.0;
 const ROTATE_RAD_PER_PX = 0.01;
@@ -49,12 +80,14 @@ const raycaster = new THREE.Raycaster();
 // Landing DOM
 const landingScreen = document.getElementById("landing-screen");
 const brandTitle = document.getElementById("brand-title");
+const brandModeTag = document.getElementById("brand-mode-tag");
 const modelPreviewImg = document.getElementById("model-preview-img");
 const defaultEmblem = document.getElementById("default-emblem");
 const heroTitle = document.getElementById("hero-title");
 const heroCopy = document.getElementById("hero-copy");
 const contextWarning = document.getElementById("context-warning");
 const startBtn = document.getElementById("start-ar-btn");
+const startMarkerArBtn = document.getElementById("start-marker-ar-btn");
 const permissionNote = document.getElementById("permission-note");
 
 // Step 1: MindAR Scanner DOM
@@ -79,6 +112,31 @@ const scannerErrorTitle = document.getElementById("scanner-error-title");
 const scannerErrorDetail = document.getElementById("scanner-error-detail");
 const scannerRetryBtn = document.getElementById("scanner-retry-btn");
 const scannerBackBtn = document.getElementById("scanner-back-btn");
+
+// Mode 2: Dragon Marker AR DOM
+const markerArScreen = document.getElementById("marker-ar-screen");
+const markerVideo = document.getElementById("marker-video");
+const markerArCanvas = document.getElementById("marker-ar-canvas");
+const markerStatusPill = document.getElementById("marker-status-pill");
+const markerStatusText = document.getElementById("marker-status-text");
+const stopMarkerArBtn = document.getElementById("stop-marker-ar-btn");
+const markerReticle = document.getElementById("marker-reticle");
+const markerCaption = document.getElementById("marker-caption");
+const markerControls = document.getElementById("marker-controls");
+const markerControlsHint = document.getElementById("marker-controls-hint");
+const markerAnimationRow = document.getElementById("marker-animation-row");
+const markerPoseTableBtn = document.getElementById("marker-pose-table-btn");
+const markerPoseUprightBtn = document.getElementById("marker-pose-upright-btn");
+const markerScaleDownBtn = document.getElementById("marker-scale-down-btn");
+const markerScaleUpBtn = document.getElementById("marker-scale-up-btn");
+const markerHeightDownBtn = document.getElementById("marker-height-down-btn");
+const markerHeightUpBtn = document.getElementById("marker-height-up-btn");
+const markerResetBtn = document.getElementById("marker-reset-btn");
+const markerErrorOverlay = document.getElementById("marker-error-overlay");
+const markerErrorTitle = document.getElementById("marker-error-title");
+const markerErrorDetail = document.getElementById("marker-error-detail");
+const markerRetryBtn = document.getElementById("marker-retry-btn");
+const markerBackBtn = document.getElementById("marker-back-btn");
 
 // Step 2: WebXR Plane AR DOM
 const arCanvasHost = document.getElementById("ar-canvas-host");
@@ -120,11 +178,28 @@ const modelCacheByPath = new Map();
 const modelPromiseByPath = new Map();
 let activeModelCache = null;
 
-// Scanner state
+// Scanner & Dragon Marker AR state
 let scannerStream = null;
 let mindController = null;
 let scannerActive = false;
 let scannerSessionId = 0;
+
+let markerModeActive = false;
+let markerTrackingVisible = false;
+let markerModelReady = false;
+let markerRenderer = null;
+let markerScene = null;
+let markerCamera = null;
+let markerAnchorGroup = null;
+let markerPoseGroup = null;
+let markerModelRoot = null;
+let markerPostMatrix = new THREE.Matrix4();
+let markerPoseMode = DRAGON_MARKER_CONFIG.defaultPose;
+let markerScaleMultiplier = 1.0;
+let markerHeightOffset = DRAGON_MARKER_CONFIG.poses.table.position.z;
+let markerResizeCleanup = null;
+const markerMatrixTemp = new THREE.Matrix4();
+const markerClock = new THREE.Clock();
 
 // WebXR & Three.js state
 let renderer = null;
@@ -360,27 +435,31 @@ function resolveModelOverrideFromQuery() {
 
 function applyLandingMetadata() {
   if (!queryOverrideConfig) {
-    document.title = "Hybrid WebAR";
-    brandTitle.textContent = "Hybrid WebAR";
-    heroTitle.textContent = "Scan an image to summon its 3D model";
+    document.title = "Fire Dragon AR";
+    brandTitle.textContent = "Fire Dragon AR";
+    brandModeTag.textContent = "Plane + Marker AR";
+    heroTitle.textContent = "Summon Fire Dragon in AR";
     heroCopy.textContent =
-      "Point your camera at a tracked image to identify the 3D model, then place and anchor it on any flat table or floor.";
+      "Use Plane AR to place models on any flat surface, or start Dragon Marker AR to track Fire Dragon live above the printed marker.";
     const credits = [
       ...new Set(manifestEntries.map((entry) => entry.credit).filter(Boolean)),
     ];
     permissionNote.textContent = credits.length
-      ? `Requires Google Chrome with WebXR & ARCore on Android over HTTPS. ${credits.join(" ")}`
-      : "Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
+      ? `Google Chrome on Android recommended over HTTPS. ${credits.join(" ")}`
+      : "Google Chrome on Android recommended over HTTPS.";
     modelPreviewImg.hidden = true;
     defaultEmblem.hidden = false;
+    startMarkerArBtn.hidden = false;
     return;
   }
 
   const { name, description, credit, imagePath } = queryOverrideConfig;
   document.title = `${name} AR`;
   brandTitle.textContent = `${name} AR`;
+  brandModeTag.textContent = "Direct QR AR";
   heroTitle.textContent = `Place ${name} in your world`;
   heroCopy.textContent = description;
+  startMarkerArBtn.hidden = true;
 
   const baseNote =
     "Requires Google Chrome with WebXR & ARCore on Android over HTTPS.";
@@ -414,6 +493,10 @@ function setXrStatus(status, label) {
 
 function setScannerStatus(status, label) {
   setStatus(scannerStatusPill, scannerStatusText, status, label);
+}
+
+function setMarkerStatus(status, label) {
+  setStatus(markerStatusPill, markerStatusText, status, label);
 }
 
 function clamp(val, min, max) {
@@ -456,19 +539,15 @@ function createContactShadow(radius = 0.95) {
   return shadow;
 }
 
-function renderAnimationButtons(clipNames) {
-  animationRow.replaceChildren();
+function renderAnimationButtonsToContainer(clipNames, containerEl) {
+  if (!containerEl) return;
+  containerEl.replaceChildren();
   if (!clipNames || clipNames.length === 0) {
-    animationRow.hidden = true;
+    containerEl.hidden = true;
     return;
   }
 
-  animationRow.hidden = false;
-  const preferredDefault = clipNames.includes("Idle") ? "Idle" : clipNames[0];
-  if (!clipNames.includes(currentClipName)) {
-    currentClipName = preferredDefault;
-  }
-
+  containerEl.hidden = false;
   clipNames.forEach((name) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -480,16 +559,28 @@ function renderAnimationButtons(clipNames) {
     btn.textContent = name;
     btn.addEventListener("click", () => {
       playModelClip(name);
-      animationRow.querySelectorAll("[data-clip]").forEach((item) => {
-        item.classList.toggle("is-active", item === btn);
-      });
     });
-    animationRow.appendChild(btn);
+    containerEl.appendChild(btn);
   });
+}
+
+function renderAnimationButtons(clipNames) {
+  if (clipNames && clipNames.length > 0 && !clipNames.includes(currentClipName)) {
+    currentClipName = clipNames.includes("Idle") ? "Idle" : clipNames[0];
+  }
+  renderAnimationButtonsToContainer(clipNames, animationRow);
+  renderAnimationButtonsToContainer(clipNames, markerAnimationRow);
 }
 
 function playModelClip(clipName) {
   currentClipName = clipName;
+  [animationRow, markerAnimationRow].forEach((row) => {
+    if (!row) return;
+    row.querySelectorAll("[data-clip]").forEach((item) => {
+      item.classList.toggle("is-active", item.dataset.clip === clipName);
+    });
+  });
+
   if (!activeModelCache) return;
   const { actions, activeAction, clipNames } = activeModelCache;
   if (!clipNames.length) return;
@@ -524,18 +615,14 @@ async function ensureModelLoaded(modelConfig) {
       const size = new THREE.Vector3();
       box.getSize(size);
 
-      if (Math.abs(box.min.y) > 0.005) {
-        modelScene.position.y -= box.min.y;
-      }
-
+      const planeOffsetY = Math.abs(box.min.y) > 0.005 ? -box.min.y : 0;
       const nativeHeight = size.y > 0.05 ? size.y : 1.0;
       const computedBaseScale =
         (modelConfig.targetHeight || DEFAULT_TARGET_HEIGHT_M) / nativeHeight;
 
       const footprintRadius = Math.max(size.x, size.z, 0.4) * 0.24;
-      const shadow = createContactShadow(footprintRadius);
-      shadow.position.y = box.min.y + 0.002;
-      modelScene.add(shadow);
+      const planeShadow = createContactShadow(footprintRadius);
+      planeShadow.position.y = box.min.y + planeOffsetY + 0.002;
 
       const mixer = new THREE.AnimationMixer(modelScene);
       const actions = {};
@@ -548,6 +635,8 @@ async function ensureModelLoaded(modelConfig) {
 
       const entry = {
         scene: modelScene,
+        planeOffsetY,
+        planeShadow,
         mixer,
         actions,
         activeAction: null,
@@ -573,12 +662,42 @@ async function ensureModelLoaded(modelConfig) {
   return promise;
 }
 
-function attachModelToRoot() {
-  if (!activeModelCache || !modelRoot) return;
-  if (activeModelCache.scene.parent !== modelRoot) {
-    modelRoot.clear();
-    modelRoot.add(activeModelCache.scene);
+function attachCacheEntryToGroup(entry, targetGroup) {
+  if (!entry || !targetGroup) return;
+  entry.scene.position.set(0, entry.planeOffsetY, 0);
+  entry.scene.rotation.set(0, 0, 0);
+  entry.scene.scale.setScalar(1);
+
+  if (
+    entry.scene.parent !== targetGroup ||
+    entry.planeShadow.parent !== targetGroup
+  ) {
+    targetGroup.clear();
+    targetGroup.add(entry.scene);
+    targetGroup.add(entry.planeShadow);
   }
+}
+
+function attachModelToRoot() {
+  attachCacheEntryToGroup(activeModelCache, modelRoot);
+}
+
+function configureWebGLRenderer(targetRenderer) {
+  targetRenderer.outputColorSpace = THREE.SRGBColorSpace;
+  targetRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+}
+
+function addStandardLighting(targetScene) {
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x4a3a2f, 1.45);
+  targetScene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xfff6ea, 2.1);
+  keyLight.position.set(2, 4, 3);
+  targetScene.add(keyLight);
+
+  const fillLight = new THREE.DirectionalLight(0xffd9b3, 1.05);
+  fillLight.position.set(-2.5, 2, -2);
+  targetScene.add(fillLight);
 }
 
 // ---------- Step 1: MindAR .mind Scanner ----------
@@ -722,9 +841,7 @@ function loadMindARModule() {
   return mindModulePromise;
 }
 
-function stopMindARScanner() {
-  scannerActive = false;
-
+function stopMindARControllerAndMedia(videoEl) {
   if (mindController) {
     try {
       mindController.stopProcessVideo();
@@ -746,8 +863,8 @@ function stopMindARScanner() {
     scannerStream = null;
   }
 
-  if (scannerVideo.srcObject) {
-    const tracks = scannerVideo.srcObject.getTracks?.() || [];
+  if (videoEl && videoEl.srcObject) {
+    const tracks = videoEl.srcObject.getTracks?.() || [];
     tracks.forEach((t) => {
       try {
         t.stop();
@@ -755,8 +872,13 @@ function stopMindARScanner() {
         // Ignore cleanup errors.
       }
     });
-    scannerVideo.srcObject = null;
+    videoEl.srcObject = null;
   }
+}
+
+function stopMindARScanner() {
+  scannerActive = false;
+  stopMindARControllerAndMedia(scannerVideo);
 }
 
 function showScannerError(title, detail) {
@@ -917,11 +1039,97 @@ async function diagnoseScannerCameraError(err) {
   };
 }
 
+async function acquireRearVideoForElement(videoEl, mySessionId) {
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    const info = await diagnoseScannerCameraError(null);
+    return { error: info };
+  }
+
+  let stream;
+  try {
+    stream = await openRearCameraForScanner();
+  } catch (err) {
+    if (mySessionId !== scannerSessionId) return { cancelled: true };
+    const info = await diagnoseScannerCameraError(err);
+    return { error: info };
+  }
+
+  if (mySessionId !== scannerSessionId) {
+    stream.getTracks().forEach((t) => t.stop());
+    return { cancelled: true };
+  }
+
+  scannerStream = stream;
+  applyTrackFocusAndExposure(stream);
+  videoEl.srcObject = stream;
+
+  await new Promise((resolve) => {
+    if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+      resolve();
+    } else {
+      videoEl.addEventListener("loadedmetadata", resolve, { once: true });
+    }
+  });
+
+  if (mySessionId !== scannerSessionId) return { cancelled: true };
+
+  videoEl.width = videoEl.videoWidth;
+  videoEl.height = videoEl.videoHeight;
+  await videoEl.play().catch(() => {});
+  return { stream };
+}
+
+function syncMindARCameraWithVideo(
+  targetRenderer,
+  targetCamera,
+  containerEl,
+  videoEl,
+  controller
+) {
+  if (!targetRenderer || !targetCamera || !containerEl || !videoEl || !controller) {
+    return;
+  }
+  const cw = containerEl.clientWidth || window.innerWidth;
+  const ch = containerEl.clientHeight || window.innerHeight;
+  if (!cw || !ch || !controller.inputWidth || !controller.inputHeight) return;
+
+  targetRenderer.setSize(cw, ch, false);
+
+  const proj = controller.getProjectionMatrix();
+  if (!proj || !proj.length) return;
+
+  const inputAspect = controller.inputWidth / controller.inputHeight;
+  const containerAspect = cw / ch;
+  let d = 1;
+  if (videoEl.videoWidth && videoEl.videoHeight) {
+    d =
+      inputAspect > containerAspect
+        ? videoEl.videoWidth / controller.inputWidth
+        : videoEl.videoHeight / controller.inputHeight;
+  }
+  let visibleInputH =
+    inputAspect > containerAspect
+      ? ch * d
+      : (cw / controller.inputWidth) * controller.inputHeight * d;
+  if (!visibleInputH) visibleInputH = ch;
+
+  const fovScale = ch / visibleInputH;
+  targetCamera.fov =
+    (2 * Math.atan((1 / proj[5]) * fovScale) * 180) / Math.PI;
+  targetCamera.near = proj[14] / (proj[10] - 1);
+  targetCamera.far = proj[14] / (proj[10] + 1);
+  targetCamera.aspect = containerAspect;
+  targetCamera.updateProjectionMatrix();
+}
+
 async function startMindARScanner() {
   const mySessionId = ++scannerSessionId;
+  stopDragonMarkerARSession();
   stopMindARScanner();
 
   landingScreen.hidden = true;
+  markerArScreen.hidden = true;
+  markerArScreen.setAttribute("aria-hidden", "true");
   arHud.hidden = true;
   arCanvasHost.hidden = true;
   scannerScreen.hidden = false;
@@ -932,44 +1140,12 @@ async function startMindARScanner() {
   scannerCaption.textContent = "Point your camera at the target image";
   setScannerStatus("scanning", "Starting camera…");
 
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    const { title, detail } = await diagnoseScannerCameraError(null);
-    showScannerError(title, detail);
+  const camResult = await acquireRearVideoForElement(scannerVideo, mySessionId);
+  if (camResult.cancelled) return;
+  if (camResult.error) {
+    showScannerError(camResult.error.title, camResult.error.detail);
     return;
   }
-
-  let stream;
-  try {
-    stream = await openRearCameraForScanner();
-  } catch (err) {
-    if (mySessionId !== scannerSessionId) return;
-    const { title, detail } = await diagnoseScannerCameraError(err);
-    showScannerError(title, detail);
-    return;
-  }
-
-  if (mySessionId !== scannerSessionId) {
-    stream.getTracks().forEach((t) => t.stop());
-    return;
-  }
-
-  scannerStream = stream;
-  applyTrackFocusAndExposure(stream);
-  scannerVideo.srcObject = stream;
-
-  await new Promise((resolve) => {
-    if (scannerVideo.readyState >= 1 && scannerVideo.videoWidth > 0) {
-      resolve();
-    } else {
-      scannerVideo.addEventListener("loadedmetadata", resolve, { once: true });
-    }
-  });
-
-  if (mySessionId !== scannerSessionId) return;
-
-  scannerVideo.width = scannerVideo.videoWidth;
-  scannerVideo.height = scannerVideo.videoHeight;
-  await scannerVideo.play().catch(() => {});
 
   setScannerStatus("scanning", "Loading image recognizer…");
 
@@ -1034,6 +1210,330 @@ async function startMindARScanner() {
   scannerVideo.addEventListener("resize", onVideoResize);
 }
 
+// ---------- Mode 2: Live MindAR Dragon Marker-Based AR ----------
+
+function ensureMarkerRendererInitialized() {
+  if (!markerRenderer) {
+    markerRenderer = new THREE.WebGLRenderer({
+      canvas: markerArCanvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
+    configureWebGLRenderer(markerRenderer);
+    markerRenderer.setClearColor(0x000000, 0);
+
+    markerScene = new THREE.Scene();
+    markerCamera = new THREE.PerspectiveCamera(
+      45,
+      window.innerWidth / Math.max(window.innerHeight, 1),
+      10,
+      100000
+    );
+    addStandardLighting(markerScene);
+
+    markerAnchorGroup = new THREE.Group();
+    markerAnchorGroup.matrixAutoUpdate = false;
+    markerAnchorGroup.visible = false;
+    markerScene.add(markerAnchorGroup);
+
+    markerPoseGroup = new THREE.Group();
+    markerAnchorGroup.add(markerPoseGroup);
+
+    markerModelRoot = new THREE.Group();
+    markerPoseGroup.add(markerModelRoot);
+  }
+}
+
+function applyMarkerPoseTransform() {
+  if (!markerPoseGroup) return;
+  const pose =
+    DRAGON_MARKER_CONFIG.poses[markerPoseMode] ||
+    DRAGON_MARKER_CONFIG.poses.table;
+
+  markerPoseGroup.position.set(
+    pose.position.x,
+    pose.position.y,
+    markerHeightOffset
+  );
+  markerPoseGroup.rotation.set(
+    THREE.MathUtils.degToRad(pose.rotationDeg.x),
+    THREE.MathUtils.degToRad(pose.rotationDeg.y),
+    THREE.MathUtils.degToRad(pose.rotationDeg.z)
+  );
+
+  const nativeH = activeModelCache?.nativeHeight || 3.8;
+  const scale =
+    (DRAGON_MARKER_CONFIG.targetHeight * markerScaleMultiplier) / nativeH;
+  markerPoseGroup.scale.setScalar(scale);
+
+  markerPoseTableBtn.classList.toggle("is-active", markerPoseMode === "table");
+  markerPoseUprightBtn.classList.toggle(
+    "is-active",
+    markerPoseMode === "upright"
+  );
+  const poseLabel = markerPoseMode === "table" ? "Table" : "Upright";
+  markerControlsHint.textContent = `${poseLabel} pose · Size ${markerScaleMultiplier.toFixed(1)}× · Height ${markerHeightOffset.toFixed(2)}`;
+}
+
+function setMarkerPoseMode(mode) {
+  markerPoseMode = mode === "upright" ? "upright" : "table";
+  markerHeightOffset = DRAGON_MARKER_CONFIG.poses[markerPoseMode].position.z;
+  applyMarkerPoseTransform();
+}
+
+function resetMarkerPose() {
+  markerScaleMultiplier = 1.0;
+  setMarkerPoseMode(DRAGON_MARKER_CONFIG.defaultPose);
+}
+
+function renderMarkerFrame() {
+  if (!markerModeActive || !markerRenderer || !markerScene || !markerCamera) {
+    return;
+  }
+  const delta = Math.min(markerClock.getDelta(), 0.05);
+  if (
+    activeModelCache &&
+    markerTrackingVisible &&
+    markerAnchorGroup &&
+    markerAnchorGroup.visible &&
+    activeModelCache.clipNames.length > 0
+  ) {
+    activeModelCache.mixer.update(delta);
+  }
+  markerRenderer.render(markerScene, markerCamera);
+}
+
+function hideMarkerAnchor() {
+  markerTrackingVisible = false;
+  if (markerAnchorGroup) {
+    markerAnchorGroup.visible = false;
+    markerAnchorGroup.matrix.identity();
+    markerAnchorGroup.matrixWorldNeedsUpdate = true;
+  }
+  if (markerRenderer && markerScene && markerCamera) {
+    markerRenderer.render(markerScene, markerCamera);
+  }
+}
+
+function stopDragonMarkerARSession() {
+  markerModeActive = false;
+  if (markerResizeCleanup) {
+    markerResizeCleanup();
+    markerResizeCleanup = null;
+  }
+  if (markerRenderer) {
+    markerRenderer.setAnimationLoop(null);
+    markerRenderer.clear();
+  }
+  hideMarkerAnchor();
+  markerModelReady = false;
+  stopMindARControllerAndMedia(markerVideo);
+}
+
+function showMarkerError(title, detail) {
+  stopDragonMarkerARSession();
+  markerReticle.hidden = true;
+  markerControls.hidden = true;
+  markerErrorTitle.textContent = title;
+  markerErrorDetail.textContent = detail;
+  markerErrorOverlay.hidden = false;
+  setMarkerStatus("error", "Unavailable");
+}
+
+function exitMarkerARToLanding() {
+  scannerSessionId += 1;
+  stopDragonMarkerARSession();
+  markerErrorOverlay.hidden = true;
+  markerControls.hidden = true;
+  markerArScreen.hidden = true;
+  markerArScreen.setAttribute("aria-hidden", "true");
+  landingScreen.hidden = false;
+  forceChromiumReflowRecovery();
+  startMarkerArBtn.focus();
+}
+
+async function startDragonMarkerAR() {
+  const mySessionId = ++scannerSessionId;
+  if (xrSession) {
+    await stopXR({ openScanner: false });
+  }
+  stopMindARScanner();
+  stopDragonMarkerARSession();
+
+  landingScreen.hidden = true;
+  scannerScreen.hidden = true;
+  scannerScreen.setAttribute("aria-hidden", "true");
+  arHud.hidden = true;
+  arCanvasHost.hidden = true;
+  markerArScreen.hidden = false;
+  markerArScreen.setAttribute("aria-hidden", "false");
+  markerErrorOverlay.hidden = true;
+  markerControls.hidden = true;
+  markerReticle.hidden = false;
+  markerCaption.textContent = "Point your camera at the printed dragon marker";
+  setMarkerStatus("scanning", "Starting camera…");
+
+  markerPoseMode = DRAGON_MARKER_CONFIG.defaultPose;
+  markerScaleMultiplier = 1.0;
+  markerHeightOffset = DRAGON_MARKER_CONFIG.poses[markerPoseMode].position.z;
+
+  const camResult = await acquireRearVideoForElement(markerVideo, mySessionId);
+  if (camResult.cancelled) return;
+  if (camResult.error) {
+    showMarkerError(camResult.error.title, camResult.error.detail);
+    return;
+  }
+
+  setMarkerStatus("scanning", "Loading dragon marker tracker…");
+
+  let mindModule;
+  let mindBuffer;
+  let modelEntry;
+  try {
+    [mindModule, mindBuffer, modelEntry] = await Promise.all([
+      loadMindARModule(),
+      fetchSingleMindFile(DRAGON_MARKER_CONFIG.mindPath),
+      ensureModelLoaded(DRAGON_MARKER_CONFIG),
+    ]);
+  } catch (err) {
+    if (mySessionId !== scannerSessionId) return;
+    showMarkerError(
+      "Marker AR assets failed to load",
+      err?.message
+        ? `${err.message}. Check your connection and tap Try again.`
+        : "Could not load targets.mind or fire-dragon.glb. Check your connection and tap Try again."
+    );
+    return;
+  }
+
+  if (mySessionId !== scannerSessionId) return;
+
+  ensureMarkerRendererInitialized();
+  activeModelCache = modelEntry;
+  attachCacheEntryToGroup(modelEntry, markerModelRoot);
+  applyMarkerPoseTransform();
+  renderAnimationButtons(modelEntry.clipNames);
+  if (modelEntry.clipNames.length > 0) {
+    playModelClip(currentClipName);
+  }
+  markerModelReady = true;
+
+  const { Controller } = mindModule;
+  markerModeActive = true;
+  markerClock.getDelta();
+
+  mindController = new Controller({
+    inputWidth: markerVideo.videoWidth,
+    inputHeight: markerVideo.videoHeight,
+    maxTrack: 1,
+    filterMinCF: 0.0003,
+    filterBeta: 1000,
+    warmupTolerance: 2,
+    missTolerance: 6,
+    onUpdate: (data) => {
+      if (!markerModeActive || mySessionId !== scannerSessionId) return;
+      if (
+        data.type !== "updateMatrix" ||
+        data.targetIndex !== DRAGON_MARKER_CONFIG.targetIndex
+      ) {
+        return;
+      }
+
+      if (data.worldMatrix === null) {
+        if (markerTrackingVisible) {
+          hideMarkerAnchor();
+          markerControls.hidden = true;
+          markerReticle.hidden = false;
+          setMarkerStatus("scanning", "Searching for dragon marker");
+        }
+        return;
+      }
+
+      markerMatrixTemp.fromArray(data.worldMatrix).multiply(markerPostMatrix);
+      if (markerAnchorGroup) {
+        markerAnchorGroup.matrix.copy(markerMatrixTemp);
+        markerAnchorGroup.matrixWorldNeedsUpdate = true;
+        markerAnchorGroup.visible = markerModelReady;
+      }
+      if (!markerTrackingVisible) {
+        markerTrackingVisible = true;
+        markerReticle.hidden = true;
+        markerControls.hidden = false;
+        setMarkerStatus("tracking", "Dragon marker detected");
+      }
+    },
+  });
+
+  const { dimensions } = mindController.addImageTargetsFromBuffer(mindBuffer);
+  const targetDim =
+    (dimensions && dimensions[DRAGON_MARKER_CONFIG.targetIndex]) ||
+    dimensions?.[0];
+  if (!targetDim) {
+    showMarkerError(
+      "Missing dragon target",
+      `Target #${DRAGON_MARKER_CONFIG.targetIndex} was not found in ${DRAGON_MARKER_CONFIG.mindPath}.`
+    );
+    return;
+  }
+
+  const [mw, mh] = targetDim;
+  markerPostMatrix.compose(
+    new THREE.Vector3(mw / 2, mw / 2 + (mh - mw) / 2, 0),
+    new THREE.Quaternion(),
+    new THREE.Vector3(mw, mw, mw)
+  );
+
+  syncMindARCameraWithVideo(
+    markerRenderer,
+    markerCamera,
+    markerArScreen,
+    markerVideo,
+    mindController
+  );
+  await mindController.dummyRun(markerVideo);
+
+  if (!markerModeActive || mySessionId !== scannerSessionId) return;
+
+  setMarkerStatus("scanning", "Searching for dragon marker");
+  markerRenderer.setAnimationLoop(renderMarkerFrame);
+  mindController.processVideo(markerVideo);
+
+  const onWindowResize = () => {
+    if (!markerModeActive || mySessionId !== scannerSessionId || !mindController) {
+      return;
+    }
+    syncMindARCameraWithVideo(
+      markerRenderer,
+      markerCamera,
+      markerArScreen,
+      markerVideo,
+      mindController
+    );
+  };
+  const onVideoResize = () => {
+    if (!markerModeActive || mySessionId !== scannerSessionId || !mindController) {
+      return;
+    }
+    if (
+      markerVideo.videoWidth &&
+      markerVideo.videoHeight &&
+      (markerVideo.videoWidth !== mindController.inputWidth ||
+        markerVideo.videoHeight !== mindController.inputHeight)
+    ) {
+      startDragonMarkerAR();
+    } else {
+      onWindowResize();
+    }
+  };
+  window.addEventListener("resize", onWindowResize);
+  markerVideo.addEventListener("resize", onVideoResize);
+  markerResizeCleanup = () => {
+    window.removeEventListener("resize", onWindowResize);
+    markerVideo.removeEventListener("resize", onVideoResize);
+  };
+}
+
 // ---------- Step 2: WebXR Plane-Based AR ----------
 
 function createReticle() {
@@ -1094,8 +1594,7 @@ function ensureThreeInitialized() {
     alpha: true,
     powerPreference: "high-performance",
   });
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  configureWebGLRenderer(renderer);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType("local");
@@ -1110,16 +1609,7 @@ function ensureThreeInitialized() {
     30
   );
 
-  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x4a3a2f, 1.45);
-  scene.add(hemiLight);
-
-  const keyLight = new THREE.DirectionalLight(0xfff6ea, 2.1);
-  keyLight.position.set(2, 4, 3);
-  scene.add(keyLight);
-
-  const fillLight = new THREE.DirectionalLight(0xffd9b3, 1.05);
-  fillLight.position.set(-2.5, 2, -2);
-  scene.add(fillLight);
+  addStandardLighting(scene);
 
   reticle = createReticle();
   scene.add(reticle);
@@ -1439,9 +1929,12 @@ function renderXRFrame(timestamp, frame) {
 }
 
 function enterXrUI() {
+  stopDragonMarkerARSession();
   landingScreen.hidden = true;
   scannerScreen.hidden = true;
   scannerScreen.setAttribute("aria-hidden", "true");
+  markerArScreen.hidden = true;
+  markerArScreen.setAttribute("aria-hidden", "true");
   arCanvasHost.hidden = false;
   arCanvasHost.setAttribute("aria-hidden", "false");
   arHud.hidden = false;
@@ -1906,13 +2399,54 @@ function startWorkflow() {
 
 function setupControls() {
   startBtn.addEventListener("click", startWorkflow);
+  startMarkerArBtn.addEventListener("click", startDragonMarkerAR);
 
-  // Step 1 scanner controls
+  // Step 1 scanner controls (Plane AR flow)
   stopScannerBtn.addEventListener("click", exitScannerToLanding);
   rescanBtn.addEventListener("click", startMindARScanner);
   launchPlaneArBtn.addEventListener("click", launchPlaneARSession);
   scannerRetryBtn.addEventListener("click", startMindARScanner);
   scannerBackBtn.addEventListener("click", exitScannerToLanding);
+
+  // Mode 2: Dragon Marker AR controls
+  stopMarkerArBtn.addEventListener("click", exitMarkerARToLanding);
+  markerRetryBtn.addEventListener("click", startDragonMarkerAR);
+  markerBackBtn.addEventListener("click", exitMarkerARToLanding);
+  markerPoseTableBtn.addEventListener("click", () => setMarkerPoseMode("table"));
+  markerPoseUprightBtn.addEventListener("click", () => setMarkerPoseMode("upright"));
+  markerScaleDownBtn.addEventListener("click", () => {
+    markerScaleMultiplier = clamp(
+      markerScaleMultiplier - DRAGON_MARKER_CONFIG.scaleStep,
+      DRAGON_MARKER_CONFIG.minScaleMultiplier,
+      DRAGON_MARKER_CONFIG.maxScaleMultiplier
+    );
+    applyMarkerPoseTransform();
+  });
+  markerScaleUpBtn.addEventListener("click", () => {
+    markerScaleMultiplier = clamp(
+      markerScaleMultiplier + DRAGON_MARKER_CONFIG.scaleStep,
+      DRAGON_MARKER_CONFIG.minScaleMultiplier,
+      DRAGON_MARKER_CONFIG.maxScaleMultiplier
+    );
+    applyMarkerPoseTransform();
+  });
+  markerHeightDownBtn.addEventListener("click", () => {
+    markerHeightOffset = clamp(
+      markerHeightOffset - DRAGON_MARKER_CONFIG.heightStep,
+      DRAGON_MARKER_CONFIG.minHeightOffset,
+      DRAGON_MARKER_CONFIG.maxHeightOffset
+    );
+    applyMarkerPoseTransform();
+  });
+  markerHeightUpBtn.addEventListener("click", () => {
+    markerHeightOffset = clamp(
+      markerHeightOffset + DRAGON_MARKER_CONFIG.heightStep,
+      DRAGON_MARKER_CONFIG.minHeightOffset,
+      DRAGON_MARKER_CONFIG.maxHeightOffset
+    );
+    applyMarkerPoseTransform();
+  });
+  markerResetBtn.addEventListener("click", resetMarkerPose);
 
   // Step 2 WebXR controls
   modeRotateBtn.addEventListener("click", () => setInteractionMode("rotate"));
@@ -1933,6 +2467,7 @@ async function checkBrowserCapabilities() {
     contextWarning.hidden = false;
     startBtn.textContent = "Invalid QR link";
     startBtn.disabled = true;
+    startMarkerArBtn.disabled = true;
     return;
   }
 
@@ -1942,45 +2477,56 @@ async function checkBrowserCapabilities() {
     contextWarning.hidden = false;
     startBtn.textContent = "HTTPS required";
     startBtn.disabled = true;
+    startMarkerArBtn.disabled = true;
     return;
   }
 
-  if (!("xr" in navigator) || typeof navigator.xr.isSessionSupported !== "function") {
-    contextWarning.textContent =
-      "WebXR is not available in this browser. Open this link in Google Chrome on an ARCore-supported Android phone.";
-    contextWarning.hidden = false;
-    startBtn.textContent = "WebXR unsupported";
-    startBtn.disabled = true;
-    return;
+  const cameraSupported = Boolean(navigator.mediaDevices?.getUserMedia);
+  if (cameraSupported && !queryOverrideConfig) {
+    startMarkerArBtn.disabled = false;
+    startMarkerArBtn.textContent = "Start Dragon Marker AR";
+  } else {
+    startMarkerArBtn.disabled = true;
+    startMarkerArBtn.textContent = cameraSupported
+      ? "Start Dragon Marker AR"
+      : "Camera unsupported";
   }
 
-  try {
-    const supported = await navigator.xr.isSessionSupported("immersive-ar");
-    if (!supported) {
-      contextWarning.textContent =
-        "Immersive WebXR AR is not supported on this device or browser. Use Google Chrome on an ARCore-enabled Android device with Google Play Services for AR.";
-      contextWarning.hidden = false;
-      startBtn.textContent = "AR not supported";
-      startBtn.disabled = true;
-      return;
+  let webxrSupported = false;
+  let webxrCheckFailed = false;
+  if ("xr" in navigator && typeof navigator.xr.isSessionSupported === "function") {
+    try {
+      webxrSupported = await navigator.xr.isSessionSupported("immersive-ar");
+    } catch (_err) {
+      webxrCheckFailed = true;
     }
+  }
 
+  if (webxrSupported) {
+    contextWarning.hidden = true;
     startBtn.disabled = false;
-    startBtn.textContent = "Start AR";
+    startBtn.textContent = queryOverrideConfig ? "Start AR" : "Start Plane AR";
+  } else {
+    startBtn.disabled = true;
+    startBtn.textContent = webxrCheckFailed
+      ? "Plane AR unavailable"
+      : "Plane AR unsupported";
+    contextWarning.textContent = cameraSupported && !queryOverrideConfig
+      ? "WebXR Plane AR is unavailable on this browser, so only Dragon Marker AR is enabled below."
+      : "Immersive WebXR AR is not supported on this device or browser. Use Google Chrome on an ARCore-enabled Android device with Google Play Services for AR.";
+    contextWarning.hidden = false;
+  }
 
-    // Preload MindAR + .mind targets (and query model if specified) quietly in background.
+  if (webxrSupported || (cameraSupported && !queryOverrideConfig)) {
+    // Preload MindAR, .mind targets (and query model if specified) quietly in background.
     loadMindARModule()
       .then((mod) => prepareMindTargets(mod))
       .catch(() => {});
     if (queryOverrideConfig) {
       ensureModelLoaded(queryOverrideConfig).catch(() => {});
+    } else if (cameraSupported) {
+      ensureModelLoaded(DRAGON_MARKER_CONFIG).catch(() => {});
     }
-  } catch (_err) {
-    contextWarning.textContent =
-      "Could not verify WebXR support in this browser. Open this link in Google Chrome on Android.";
-    contextWarning.hidden = false;
-    startBtn.textContent = "AR unavailable";
-    startBtn.disabled = true;
   }
 }
 

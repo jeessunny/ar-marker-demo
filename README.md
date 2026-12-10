@@ -1,9 +1,9 @@
-# Hybrid WebAR Viewer (.mind Image Scan + WebXR Plane AR)
+# Hybrid WebAR Viewer (Plane AR + Dragon Marker AR)
 
-A two-step hybrid WebAR application built with **MindAR** (`mindar-image`), **Three.js**, and the **WebXR Device API** (`immersive-ar`, `hit-test`, `anchors`, `dom-overlay`):
+A dual-mode static WebAR experience built with **MindAR** (`mindar-image`), **Three.js**, and the **WebXR Device API** (`immersive-ar`, `hit-test`, `anchors`, `dom-overlay`):
 
-1. **Step 1 — Scan `.mind` image target**: Point the camera at any tracked image configured in `assets/models.json` (across one or multiple separate `.mind` files). The app merges and scans all configured `.mind` targets, identifies the matched model and optional preview image, releases the scanner camera cleanly, and preloads the `.glb` asset.
-2. **Step 2 — Place & anchor in WebXR plane AR**: Tap **Place in AR** to launch an `immersive-ar` WebXR session, detect horizontal surfaces (tables, desks, floors — ignoring walls), tap the ring to place the model anchored in world space (`XRAnchor`), and interact using **1-finger swipe rotation**, **2-finger pinch scaling**, **Move**, **Reset**, and live animations.
+1. **Plane AR (`Start Plane AR`)**: Scan a `.mind` image target configured in `assets/models.json`, identify the matching `.glb` model, and launch WebXR horizontal plane detection to tap, place, rotate (1-finger swipe), move (`Move`), and pinch-scale on real tables or floors.
+2. **Dragon Marker AR (`Start Dragon Marker AR`)**: Live MindAR image-tracking mode (`filterMinCF: 0.0003`, `filterBeta: 1000`, `warmupTolerance: 2`, `missTolerance: 6`) that detects the square dragon marker in `./assets/targets.mind` (target index `0`), spawns `./assets/fire-dragon.glb` directly above the printed marker, stays locked as the camera moves, hides automatically when tracking is lost, and supports **Table / Upright** pose, **Size − / +**, **Height − / +**, **Reset**, and live animations.
 
 ## Project Structure
 
@@ -59,12 +59,18 @@ At runtime, `app.js` reads `assets/models.json`, unpacks each `.mind` file via M
 
 Optional QR-code URL shortcuts are also supported (`?model=fire-dragon` or `?model=./assets/item.glb&image=./assets/item.png&name=Item&height=0.5`) to jump directly to a specific model without editing code.
 
+## Marker Target Setup & Configuration
+
+- **Compiled Target (`assets/targets.mind`)**: Already compiled at `1254 × 1254` (`1:1` square) matching the square black dragon emblem inside its square bracket border (without the QR code or surrounding card text). Point only at the square dragon marker graphic when using **Dragon Marker AR**.
+- **Configurable Defaults (`DRAGON_MARKER_CONFIG` in `app.js`)**:
+  - `targetHeight`: `1.2` (dragon height relative to marker width `1.0`)
+  - `defaultPose`: `"table"` (`position: { x: 0, y: 0, z: 0.05 }`, `rotationDeg: { x: 90, y: 0, z: 0 }` for flat desk cards) and `"upright"` (`position: { x: 0, y: -0.35, z: 0.05 }`, `rotationDeg: { x: 0, y: 0, z: 0 }` for vertical cards/walls).
+  - Live runtime adjustments for **Table / Upright**, **Size − / +**, **Height − / +**, and **Reset** are exposed on the Marker AR HUD.
+
 ## Controls
 
-- **One-finger swipe (`Rotate` default)**: Rotates the placed model around its vertical Y axis.
-- **Two-finger pinch**: Scales the model smoothly up and down.
-- **`Move` toggle**: Switches one-finger drag to reposition on the horizontal surface and re-anchors on release.
-- **`Reset` / `New spot` / `Scan` / `Stop AR`**: Restores initial placement size and rotation, re-opens surface detection, returns to the `.mind` image scanner, or ends the AR session cleanly back to the landing page.
+- **Plane AR**: 1-finger swipe to rotate around Y, 2-finger pinch to scale, `Move` toggle to drag horizontally across surfaces, `Reset`, `New spot`, `Scan`, and `Stop AR`.
+- **Dragon Marker AR**: `Table` / `Upright` pose switch, `Size −` / `Size +`, `Height −` / `Height +`, skeletal clip buttons (`Idle`, `Fly`, `Roar`, `Attack`, `Walk`), `Reset`, and `Stop AR`.
 
 ## Device Requirements
 
