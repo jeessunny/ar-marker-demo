@@ -709,3 +709,216 @@ body.ar-active {
     animation: none;
   }
 }
+
+/* Credit Links */
+.permission-note a,
+.courtyard-credit a {
+  color: #f3b87d;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.permission-note a:focus-visible,
+.courtyard-credit a:focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* Courtyard Landing Button */
+.btn-courtyard {
+  min-height: 58px;
+  font-size: 1.06rem;
+}
+
+/* Courtyard AR HUD */
+.courtyard-hud-top {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 8px;
+}
+
+.courtyard-metrics {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  background-color: var(--hud-scrim);
+  border: 1px solid var(--hud-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-ivory);
+}
+
+.metric-label {
+  color: var(--ink-ash);
+  font-weight: 500;
+}
+
+.metric-chip strong {
+  font-weight: 700;
+  color: var(--ink-ivory);
+}
+
+.courtyard-banner {
+  margin-top: auto;
+  margin-bottom: 12px;
+}
+
+.courtyard-banner .surface-hint-text {
+  text-wrap: pretty;
+  max-width: min(380px, calc(100vw - 32px));
+}
+
+.courtyard-controls {
+  gap: 6px;
+}
+
+.courtyard-btn {
+  min-height: 44px;
+  padding: 9px 15px;
+  font-size: 0.86rem;
+}
+
+.courtyard-credit {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--ink-ash);
+  text-align: center;
+}
+
+/* Off-screen Directional Arrow */
+.courtyard-arrow {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 22;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translate(-50%, -50%);
+  will-change: transform;
+}
+
+.courtyard-arrow-rotator {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background-color: var(--hud-scrim);
+  border: 1.5px solid rgba(226, 139, 59, 0.75);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.courtyard-arrow-dist {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--hud-scrim);
+  border: 1px solid var(--hud-border);
+  color: var(--ink-ivory);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Non-WebXR Rotatable 3D Viewer */
+.viewer3d-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  overflow: hidden;
+  background: radial-gradient(
+      ellipse at 50% 35%,
+      rgba(226, 139, 59, 0.14) 0%,
+      rgba(28, 24, 23, 0.92) 55%,
+      var(--bg-obsidian) 100%
+    ),
+    var(--bg-obsidian);
+}
+
+.viewer3d-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+.viewer3d-canvas:active {
+  cursor: grabbing;
+}
+
+.viewer3d-overlay {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.viewer3d-loading {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: var(--radius-pill);
+  background-color: var(--hud-scrim);
+  border: 1px solid var(--hud-border);
+  color: var(--ink-ivory);
+  font-size: 0.9rem;
+}
+
+.viewer3d-controls {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.viewer3d-note {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink-ivory);
+  text-align: center;
+  text-wrap: pretty;
+}
+
+@media (pointer: coarse) {
+  .chip-btn {
+    min-height: 44px;
+  }
+}
+
+.hero-title {
+  text-wrap: balance;
+}
+
+.hero-copy {
+  text-wrap: pretty;
+}
+

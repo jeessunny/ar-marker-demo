@@ -200,9 +200,29 @@
           >
             Start Dragon Marker AR
           </button>
+          <button
+            id="find-dragon-btn"
+            class="btn-primary btn-courtyard"
+            type="button"
+            hidden
+          >
+            Find the Dragon
+          </button>
           <p id="permission-note" class="permission-note">
             Requires Google Chrome with WebXR &amp; ARCore on Android over HTTPS.
-            Fire Dragon model by vinish.dev (CC BY 4.0).
+            Fire Dragon model by
+            <a
+              href="https://vinish.dev/free-3d-models/"
+              target="_blank"
+              rel="noopener noreferrer"
+              >vinish.dev</a
+            >
+            (<a
+              href="https://creativecommons.org/licenses/by/4.0/"
+              target="_blank"
+              rel="noopener noreferrer"
+              >CC BY 4.0</a
+            >).
           </p>
         </footer>
       </div>
@@ -553,5 +573,197 @@
         </div>
       </div>
     </div>
+
+    <!-- Mode 3: Courtyard Dragon WebXR AR HUD -->
+    <div
+      id="courtyard-hud"
+      class="ar-hud courtyard-hud"
+      hidden
+      aria-hidden="true"
+    >
+      <header class="hud-top courtyard-hud-top">
+        <div
+          id="courtyard-status-pill"
+          class="status-pill hud-interactive"
+          data-status="scanning"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="courtyard-status-text">Starting Courtyard AR…</span>
+        </div>
+
+        <div class="courtyard-metrics hud-interactive" aria-label="Location readings">
+          <span class="metric-chip">
+            <span class="metric-label">Dist</span>
+            <strong id="courtyard-distance-val">—</strong>
+          </span>
+          <span class="metric-chip">
+            <span class="metric-label">GPS</span>
+            <strong id="courtyard-accuracy-val">—</strong>
+          </span>
+        </div>
+      </header>
+
+      <div
+        id="courtyard-arrow"
+        class="courtyard-arrow"
+        hidden
+      >
+        <div id="courtyard-arrow-rotator" class="courtyard-arrow-rotator" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+            <path
+              d="M18 5L30 27L18 22L6 27L18 5Z"
+              fill="#E28B3B"
+              stroke="#121011"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </div>
+        <span id="courtyard-arrow-dist" class="courtyard-arrow-dist">—</span>
+      </div>
+
+      <div
+        id="courtyard-banner"
+        class="surface-hint courtyard-banner"
+        role="status"
+        aria-live="polite"
+      >
+        <p id="courtyard-banner-text" class="surface-hint-text">
+          Getting high-accuracy location and compass…
+        </p>
+      </div>
+
+      <section
+        id="courtyard-controls"
+        class="dragon-controls courtyard-controls hud-interactive"
+        aria-label="Courtyard Dragon controls"
+      >
+        <div class="control-row" role="group" aria-label="Courtyard placement actions">
+          <button
+            id="courtyard-move-btn"
+            class="chip-btn courtyard-btn"
+            type="button"
+          >
+            Move dragon
+          </button>
+          <button
+            id="courtyard-recalibrate-btn"
+            class="chip-btn courtyard-btn"
+            type="button"
+          >
+            Recalibrate
+          </button>
+          <button
+            id="courtyard-stop-btn"
+            class="chip-btn chip-action courtyard-btn"
+            type="button"
+          >
+            Stop
+          </button>
+        </div>
+        <p class="courtyard-credit">
+          Fire Dragon model by vinish.dev (CC BY 4.0)
+        </p>
+      </section>
+
+      <div id="courtyard-loading-overlay" class="modal-backdrop hud-interactive" hidden>
+        <div class="modal-card" role="status" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <h2 id="courtyard-loading-title" class="modal-title">Finding the Dragon</h2>
+          <p id="courtyard-loading-detail" class="modal-text">
+            Allow camera, location, and motion access when prompted.
+          </p>
+          <button id="courtyard-cancel-btn" class="btn-secondary" type="button">
+            Cancel
+          </button>
+        </div>
+      </div>
+
+      <div id="courtyard-error-overlay" class="modal-backdrop hud-interactive" hidden>
+        <div class="modal-card" role="alertdialog" aria-labelledby="courtyard-error-title">
+          <h2 id="courtyard-error-title" class="modal-title">Courtyard AR unavailable</h2>
+          <p id="courtyard-error-detail" class="modal-text"></p>
+          <div class="modal-actions">
+            <button id="courtyard-open-3d-btn" class="btn-primary" type="button">
+              Open 3D view instead
+            </button>
+            <button id="courtyard-retry-btn" class="btn-secondary" type="button">
+              Try again
+            </button>
+            <button id="courtyard-back-btn" class="btn-secondary" type="button">
+              Back
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Non-WebXR Fallback: Rotatable 3D Dragon Viewer (iPhone Safari, desktop, etc.) -->
+    <section
+      id="viewer3d-screen"
+      class="viewer3d-screen"
+      hidden
+      aria-hidden="true"
+    >
+      <canvas
+        id="viewer3d-canvas"
+        class="viewer3d-canvas"
+        aria-label="Rotatable 3D view of the Fire Dragon"
+      ></canvas>
+
+      <div class="viewer3d-overlay">
+        <header class="hud-top">
+          <div class="status-pill" data-status="tracking">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>Courtyard Dragon · 3D View</span>
+          </div>
+          <button id="viewer3d-back-btn" class="btn-stop" type="button">
+            Back
+          </button>
+        </header>
+
+        <div id="viewer3d-loading" class="viewer3d-loading" role="status">
+          <div class="spinner" aria-hidden="true"></div>
+          <span>Loading 3D dragon…</span>
+        </div>
+
+        <section
+          class="dragon-controls viewer3d-controls"
+          aria-label="3D dragon viewer controls"
+        >
+          <p id="viewer3d-note" class="viewer3d-note">
+            AR camera placement isn't available in this browser (for example,
+            iPhone Safari). Drag to rotate and pinch or scroll to explore the
+            dragon in 3D.
+          </p>
+          <div
+            id="viewer3d-animation-row"
+            class="control-row"
+            role="group"
+            aria-label="Dragon animations"
+          ></div>
+          <div class="control-row">
+            <button id="viewer3d-reset-btn" class="chip-btn chip-action" type="button">
+              Reset view
+            </button>
+          </div>
+          <p class="courtyard-credit">
+            Fire Dragon model by
+            <a
+              href="https://vinish.dev/free-3d-models/"
+              target="_blank"
+              rel="noopener noreferrer"
+              >vinish.dev</a
+            >
+            (<a
+              href="https://creativecommons.org/licenses/by/4.0/"
+              target="_blank"
+              rel="noopener noreferrer"
+              >CC BY 4.0</a
+            >).
+          </p>
+        </section>
+      </div>
+    </section>
   </body>
 </html>
