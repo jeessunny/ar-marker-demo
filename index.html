@@ -30,8 +30,8 @@
       }
     </script>
 
-    <link rel="stylesheet" href="./style.css" />
-    <script type="module" src="./app.js"></script>
+    <link rel="stylesheet" href="./style.css?v=2" />
+    <script type="module" src="./app.js?v=2"></script>
   </head>
   <body>
     <main id="landing-screen" class="landing-screen">
@@ -185,8 +185,15 @@
 
         <footer class="action-block">
           <button
+            id="find-dragon-btn"
+            class="btn-primary btn-courtyard"
+            type="button"
+          >
+            Place Dragon on Floor
+          </button>
+          <button
             id="start-ar-btn"
-            class="btn-primary"
+            class="btn-secondary"
             type="button"
             disabled
           >
@@ -199,14 +206,6 @@
             disabled
           >
             Start Dragon Marker AR
-          </button>
-          <button
-            id="find-dragon-btn"
-            class="btn-primary btn-courtyard"
-            type="button"
-            hidden
-          >
-            Find the Dragon
           </button>
           <p id="permission-note" class="permission-note">
             Requires Google Chrome with WebXR &amp; ARCore on Android over HTTPS.
@@ -574,33 +573,30 @@
       </div>
     </div>
 
-    <!-- Mode 3: Courtyard Dragon WebXR AR HUD -->
+    <!-- Mode 3: Direct Tap-to-Place Floor Dragon AR HUD -->
     <div
       id="courtyard-hud"
       class="ar-hud courtyard-hud"
       hidden
       aria-hidden="true"
     >
-      <header class="hud-top courtyard-hud-top">
+      <header class="hud-top">
         <div
           id="courtyard-status-pill"
           class="status-pill hud-interactive"
           data-status="scanning"
         >
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="courtyard-status-text">Starting Courtyard AR…</span>
+          <span id="courtyard-status-text">Scanning floor…</span>
         </div>
 
-        <div class="courtyard-metrics hud-interactive" aria-label="Location readings">
-          <span class="metric-chip">
-            <span class="metric-label">Dist</span>
-            <strong id="courtyard-distance-val">—</strong>
-          </span>
-          <span class="metric-chip">
-            <span class="metric-label">GPS</span>
-            <strong id="courtyard-accuracy-val">—</strong>
-          </span>
-        </div>
+        <button
+          id="courtyard-stop-top-btn"
+          class="btn-stop hud-interactive"
+          type="button"
+        >
+          Stop
+        </button>
       </header>
 
       <div
@@ -629,16 +625,26 @@
         aria-live="polite"
       >
         <p id="courtyard-banner-text" class="surface-hint-text">
-          Getting high-accuracy location and compass…
+          Point at the floor and tap the crosshair to place the dragon
         </p>
       </div>
 
       <section
         id="courtyard-controls"
         class="dragon-controls courtyard-controls hud-interactive"
-        aria-label="Courtyard Dragon controls"
+        hidden
+        aria-label="Floor Dragon controls"
       >
-        <div class="control-row" role="group" aria-label="Courtyard placement actions">
+        <p class="gesture-hint">
+          Swipe with one finger to rotate, pinch with two to scale
+        </p>
+        <div
+          id="courtyard-animation-row"
+          class="control-row"
+          role="group"
+          aria-label="Dragon animations"
+        ></div>
+        <div class="control-row" role="group" aria-label="Floor placement actions">
           <button
             id="courtyard-move-btn"
             class="chip-btn courtyard-btn"
@@ -647,11 +653,11 @@
             Move dragon
           </button>
           <button
-            id="courtyard-recalibrate-btn"
+            id="courtyard-reset-btn"
             class="chip-btn courtyard-btn"
             type="button"
           >
-            Recalibrate
+            Reset
           </button>
           <button
             id="courtyard-stop-btn"
@@ -662,16 +668,28 @@
           </button>
         </div>
         <p class="courtyard-credit">
-          Fire Dragon model by vinish.dev (CC BY 4.0)
+          Fire Dragon model by
+          <a
+            href="https://vinish.dev/free-3d-models/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >vinish.dev</a
+          >
+          (<a
+            href="https://creativecommons.org/licenses/by/4.0/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >CC BY 4.0</a
+          >).
         </p>
       </section>
 
       <div id="courtyard-loading-overlay" class="modal-backdrop hud-interactive" hidden>
         <div class="modal-card" role="status" aria-live="polite">
           <div class="spinner" aria-hidden="true"></div>
-          <h2 id="courtyard-loading-title" class="modal-title">Finding the Dragon</h2>
+          <h2 id="courtyard-loading-title" class="modal-title">Starting Floor AR</h2>
           <p id="courtyard-loading-detail" class="modal-text">
-            Allow camera, location, and motion access when prompted.
+            Allow camera access when prompted.
           </p>
           <button id="courtyard-cancel-btn" class="btn-secondary" type="button">
             Cancel
@@ -681,7 +699,7 @@
 
       <div id="courtyard-error-overlay" class="modal-backdrop hud-interactive" hidden>
         <div class="modal-card" role="alertdialog" aria-labelledby="courtyard-error-title">
-          <h2 id="courtyard-error-title" class="modal-title">Courtyard AR unavailable</h2>
+          <h2 id="courtyard-error-title" class="modal-title">Floor AR unavailable</h2>
           <p id="courtyard-error-detail" class="modal-text"></p>
           <div class="modal-actions">
             <button id="courtyard-open-3d-btn" class="btn-primary" type="button">
