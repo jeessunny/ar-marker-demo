@@ -732,9 +732,49 @@ body.ar-active {
 }
 
 /* Courtyard AR HUD */
+.courtyard-hud-top {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 8px;
+}
+
+.courtyard-metrics {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  background-color: var(--hud-scrim);
+  border: 1px solid var(--hud-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-ivory);
+}
+
+.metric-label {
+  color: var(--ink-ash);
+  font-weight: 500;
+}
+
+.metric-chip strong {
+  font-weight: 700;
+  color: var(--ink-ivory);
+}
+
 .courtyard-banner {
   margin-top: auto;
-  margin-bottom: max(28px, calc(env(safe-area-inset-bottom) + 16px));
+  margin-bottom: 12px;
 }
 
 .courtyard-banner .surface-hint-text {

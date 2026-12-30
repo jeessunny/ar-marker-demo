@@ -1,8 +1,8 @@
-# Hybrid WebAR Viewer (Floor Dragon + Plane AR + Dragon Marker AR)
+# Hybrid WebAR Viewer (Courtyard Dragon + Plane AR + Dragon Marker AR)
 
 A single-page static WebAR experience built with **MindAR** (`mindar-image`), **Three.js**, and the **WebXR Device API** (`immersive-ar`, `hit-test`, `anchors`, `dom-overlay`):
 
-1. **Place Dragon on Floor**: Direct outdoor/indoor WebXR mode — loads `./assets/fire-dragon.glb`, shows a crosshair reticle on the detected floor, and spawns a **3 m** animated Fire Dragon right where you tap (facing you), anchored in AR with 1-finger rotate, 2-finger pinch scale, animation clips, `Move dragon`, `Reset`, an off-screen directional arrow, and `Stop`. On phones without WebXR AR (including iPhone Safari), it smoothly opens a rotatable 3D dragon viewer.
+1. **Courtyard Dragon (`Find the Dragon`)**: Averages high-accuracy GPS and `deviceorientationabsolute` compass readings to place and anchor a **3 m** animated Fire Dragon at the configured courtyard spot (`11.2652301, 75.7799289`) on the detected WebXR floor, with an off-screen directional arrow, 1-finger rotate, 2-finger pinch scale, animation clips, `Move dragon`, `Recalibrate`, and `Stop`. Automatically falls back to tap-to-place crosshair when location/compass are denied/unavailable or GPS accuracy is worse than 15 m, and opens a rotatable 3D dragon viewer on phones without WebXR AR (including iPhone Safari).
 2. **Plane AR (`Start Plane AR`)**: Scan a `.mind` image target configured in `assets/models.json`, identify the matching `.glb` model, and launch WebXR horizontal plane detection to tap, place, rotate (1-finger swipe), move (`Move`), and pinch-scale on real tables or floors.
 3. **Dragon Marker AR (`Start Dragon Marker AR`)**: Live MindAR image-tracking mode (`filterMinCF: 0.0003`, `filterBeta: 1000`, `warmupTolerance: 2`, `missTolerance: 6`) that detects the square dragon marker in `./assets/targets.mind` (target index `0`), spawns `./assets/fire-dragon.glb` directly above the printed marker, stays locked as the camera moves, hides automatically when tracking is lost, and supports **Table / Upright** pose, **Size − / +**, **Height − / +**, **Reset**, and live animations.
 
@@ -13,6 +13,7 @@ ar-marker-demo/
 ├── index.html
 ├── style.css
 ├── app.js
+├── courtyard-geo.js
 ├── assets/
 │   ├── models.json
 │   ├── fire-dragon.glb
@@ -68,13 +69,20 @@ Optional QR-code URL shortcuts are also supported (`?model=fire-dragon` or `?mod
   - `defaultPose`: `"table"` (`position: { x: 0, y: 0, z: 0.05 }`, `rotationDeg: { x: 90, y: 0, z: 0 }` for flat desk cards) and `"upright"` (`position: { x: 0, y: -0.35, z: 0.05 }`, `rotationDeg: { x: 0, y: 0, z: 0 }` for vertical cards/walls).
   - Live runtime adjustments for **Table / Upright**, **Size − / +**, **Height − / +**, and **Reset** are exposed on the Marker AR HUD.
 
-## Floor Dragon Configuration
+## Courtyard Dragon Configuration
 
-Edit `COURTYARD_DRAGON_CONFIG` at the top of `app.js` to adjust default height (`DRAGON_HEIGHT_M: 3`), crosshair size (`RETICLE_SCALE: 1.8`), or scale limits (`MIN_SCALE_FACTOR` / `MAX_SCALE_FACTOR`). No GPS, compass, or separate URL parameter is required — all modes live on the single landing page.
+All modes live on the single landing page. Edit `COURTYARD_DRAGON_CONFIG` at the top of `app.js` to adjust the spawn location, size, or heading:
+
+- `TARGET_LAT`: `11.2652301`
+- `TARGET_LON`: `75.7799289`
+- `DRAGON_HEIGHT_M`: `3`
+- `DRAGON_HEADING_DEG`: `0` (`0` = North, `90` = East, `180` = South, `270` = West)
+- `MAX_DISTANCE_M`: `40`
+- `GOOD_ACCURACY_M`: `15` (falls back to tap-to-place crosshair if GPS accuracy is worse than this)
 
 ## Controls
 
-- **Floor Dragon**: Point at the floor until the crosshair appears, tap to spawn the 3 m dragon, swipe with 1 finger to rotate, pinch with 2 fingers to scale, switch animation clips (`Idle`, `Walk`, `Fly`, `Roar`, `Attack`), `Move dragon`, `Reset`, and `Stop`. On phones without WebXR AR (including iPhone Safari), opens a rotatable 3D dragon view.
+- **Courtyard Dragon**: Automatically averages GPS and compass to place the 3 m dragon on the floor (or tap the crosshair in fallback mode). Once placed: 1-finger swipe to rotate, 2-finger pinch to scale, animation clips (`Idle`, `Walk`, `Fly`, `Roar`, `Attack`), `Move dragon`, `Recalibrate`, and `Stop`. On phones without WebXR AR (including iPhone Safari), opens a rotatable 3D dragon view.
 - **Plane AR**: 1-finger swipe to rotate around Y, 2-finger pinch to scale, `Move` toggle to drag horizontally across surfaces, `Reset`, `New spot`, `Scan`, and `Stop AR`.
 - **Dragon Marker AR**: `Table` / `Upright` pose switch, `Size −` / `Size +`, `Height −` / `Height +`, skeletal clip buttons (`Idle`, `Fly`, `Roar`, `Attack`, `Walk`), `Reset`, and `Stop AR`.
 

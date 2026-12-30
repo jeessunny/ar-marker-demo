@@ -1,16 +1,46 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import {
+  averageGpsSamples,
+  circularMeanRad,
+  computeCourtyardPlacement,
+  computeNorthYawOffsetRad,
+  computeOffscreenArrow,
+  computeXrCameraYawFromNegZ,
+  deviceOrientationToHeadingDeg,
+  haversineDistanceM,
+  initialBearingDeg,
+} from "./courtyard-geo.js";
 
 /**
- * Direct tap-to-place Floor Dragon AR configuration.
+ * Courtyard Dragon configuration (single-page GPS + compass mode with tap-to-place fallback).
+ * Edit TARGET_LAT / TARGET_LON to move the courtyard spawn point.
+ * DRAGON_HEADING_DEG is the compass direction the dragon faces
+ * (0 = North, 90 = East, 180 = South, 270 = West).
  */
 const COURTYARD_DRAGON_CONFIG = {
+  TARGET_LAT: 11.2652301,
+  TARGET_LON: 75.7799289,
   DRAGON_HEIGHT_M: 3,
+  DRAGON_HEADING_DEG: 0,
+  MAX_DISTANCE_M: 40,
+  GOOD_ACCURACY_M: 15,
   RETICLE_SCALE: 1.8,
   MODEL_PATH: "./assets/fire-dragon.glb",
   CREDIT: "Fire Dragon model by vinish.dev (CC BY 4.0).",
   MIN_SCALE_FACTOR: 0.25,
   MAX_SCALE_FACTOR: 2.5,
+  GPS_SAMPLE_TARGET: 5,
+  GPS_SAMPLE_WINDOW_MS: 6500,
+  GPS_FIRST_FIX_TIMEOUT_MS: 10000,
+  GPS_MAX_HISTORY: 12,
+  COMPASS_SAMPLE_TARGET: 10,
+  COMPASS_SAMPLE_WINDOW_MS: 2500,
+  COMPASS_FIRST_FIX_TIMEOUT_MS: 4500,
+  COMPASS_MAX_HISTORY: 24,
+  FLOOR_WAIT_FALLBACK_MS: 2000,
+  MIN_PLACE_DISTANCE_M: 1.5,
+  MAX_PLACE_DISTANCE_M: 45,
   DEPTH_FAR_M: 120,
 };
 
@@ -180,20 +210,22 @@ const errorDetail = document.getElementById("error-detail");
 const retryBtn = document.getElementById("retry-ar-btn");
 const backBtn = document.getElementById("back-landing-btn");
 
-// Mode 3: Direct Tap-to-Place Floor Dragon AR DOM
+// Mode 3: Courtyard Dragon AR DOM (GPS + compass with tap-to-place fallback)
 const courtyardHud = document.getElementById("courtyard-hud");
 const courtyardStatusPill = document.getElementById("courtyard-status-pill");
 const courtyardStatusText = document.getElementById("courtyard-status-text");
-const courtyardStopTopBtn = document.getElementById("courtyard-stop-top-btn");
+const courtyardDistanceVal = document.getElementById("courtyard-distance-val");
+const courtyardAccuracyVal = document.getElementById("courtyard-accuracy-val");
 const courtyardArrow = document.getElementById("courtyard-arrow");
 const courtyardArrowRotator = document.getElementById("courtyard-arrow-rotator");
 const courtyardArrowDist = document.getElementById("courtyard-arrow-dist");
 const courtyardBanner = document.getElementById("courtyard-banner");
 const courtyardBannerText = document.getElementById("courtyard-banner-text");
 const courtyardControls = document.getElementById("courtyard-controls");
+const courtyardGestureHint = document.getElementById("courtyard-gesture-hint");
 const courtyardAnimationRow = document.getElementById("courtyard-animation-row");
 const courtyardMoveBtn = document.getElementById("courtyard-move-btn");
-const courtyardResetBtn = document.getElementById("courtyard-reset-btn");
+const courtyardRecalibrateBtn = document.getElementById("courtyard-recalibrate-btn");
 const courtyardStopBtn = document.getElementById("courtyard-stop-btn");
 const courtyardLoadingOverlay = document.getElementById("courtyard-loading-overlay");
 const courtyardLoadingTitle = document.getElementById("courtyard-loading-title");
@@ -293,14 +325,25 @@ let dragOffset = new THREE.Vector3();
 let dragMoved = false;
 let twoFingerStart = null;
 
-// Floor Dragon (direct tap-to-place) & 3D fallback viewer state
+// Courtyard Dragon (GPS + compass with tap-to-place fallback) & 3D viewer state
 let courtyardWebXrSupported = false;
 let courtyardModeActive = false;
+let courtyardState = "idle"; // "idle" | "calibrating" | "too_far" | "tap_to_place" | "placed"
 let courtyardPlaced = false;
 let courtyardPendingTap = false;
+let courtyardCalibStartMs = 0;
+let courtyardFloorWaitStartMs = 0;
+let courtyardBestFloorY = null;
 let courtyardLastFloorHitPos = null;
 let courtyardLastFloorHitTime = 0;
-let courtyardInitialPlacement = null; // { position, yaw, scale }
+let courtyardLatestCamPose = null; // { x, y, z, yawRad }
+let courtyardGpsWatchId = null;
+let courtyardGpsSamples = [];
+let courtyardGpsErrorReason = null;
+let courtyardCompassActive = false;
+let courtyardCompassSource = null; // "absolute" | "fallback" | null
+let courtyardCompassSamples = []; // { offsetRad, time }
+let courtyardCompassErrorReason = null;
 let courtyardArrowLastDist = null;
 let courtyardTapCandidate = null;
 const courtyardPointers = new Map();
@@ -311,10 +354,12 @@ let courtyardLastStatusKey = "";
 const courtyardDragonCenter = new THREE.Vector3();
 const courtyardDragonCamPos = new THREE.Vector3();
 const courtyardDragonNdc = new THREE.Vector3();
+const courtyardCamForward = new THREE.Vector3();
+const courtyardCamQuat = new THREE.Quaternion();
 const courtyardModelConfig = {
-  id: "floor-fire-dragon",
-  name: "Fire Dragon",
-  description: "3 m Fire Dragon placed directly on your floor.",
+  id: "courtyard-fire-dragon",
+  name: "Courtyard Dragon",
+  description: "Outdoor 3 m Fire Dragon placed in your courtyard.",
   credit: COURTYARD_DRAGON_CONFIG.CREDIT,
   modelPath: COURTYARD_DRAGON_CONFIG.MODEL_PATH,
   targetHeight: COURTYARD_DRAGON_CONFIG.DRAGON_HEIGHT_M,
@@ -545,17 +590,17 @@ function applyLandingMetadata() {
   if (!queryOverrideConfig) {
     document.title = "Fire Dragon AR";
     brandTitle.textContent = "Fire Dragon AR";
-    brandModeTag.textContent = "Floor · Plane · Marker";
+    brandModeTag.textContent = "Courtyard · Plane · Marker";
     heroTitle.textContent = "Summon Fire Dragon in AR";
     heroCopy.textContent =
-      "Point at the floor and tap the crosshair to spawn a 3 m dragon instantly — or use Plane AR and Dragon Marker AR below.";
+      "Find the 3 m Courtyard Dragon using GPS and compass (with tap-to-place fallback), or use Plane AR and Dragon Marker AR below.";
     const credits = [
       ...new Set(manifestEntries.map((entry) => entry.credit).filter(Boolean)),
     ];
     const hasOnlyDefaultDragon =
       credits.length === 1 && credits[0].includes("vinish.dev");
     setPermissionNoteWithCredit(
-      "Floor AR works on Android Chrome (WebXR); other browsers open a rotatable 3D view.",
+      "Uses camera, location & compass on Android Chrome (WebXR); other browsers open a rotatable 3D view.",
       hasOnlyDefaultDragon ? "" : credits.join(" ")
     );
     modelPreviewImg.hidden = true;
@@ -2140,9 +2185,11 @@ function onXrSessionEnded() {
   }
   const wasCourtyard = courtyardModeActive;
   if (wasCourtyard) {
+    stopCourtyardSensors();
     courtyardModeActive = false;
     courtyardPlaced = false;
     courtyardPendingTap = false;
+    courtyardState = "idle";
     courtyardPointers.clear();
     courtyardPinchStart = null;
     if (reticle) {
@@ -2528,7 +2575,18 @@ function setupGestures() {
   arHud.addEventListener("pointercancel", handlePointerEnd);
 }
 
-// ---------- Mode 3: Direct Tap-to-Place Floor Dragon AR ----------
+// ---------- Mode 3: Courtyard Dragon Outdoor WebXR AR ----------
+
+function formatDistanceLabel(meters) {
+  if (!Number.isFinite(meters) || meters < 0) return "—";
+  if (meters >= 1000) {
+    return `${(meters / 1000).toFixed(2)} km`;
+  }
+  if (meters >= 100) {
+    return `${Math.round(meters)} m`;
+  }
+  return `${meters.toFixed(1)} m`;
+}
 
 function setCourtyardStatus(status, label) {
   const key = `${status}:${label}`;
@@ -2545,7 +2603,198 @@ function setCourtyardBanner(text, { visible = true } = {}) {
   }
 }
 
-function enterCourtyardTapToPlace() {
+function updateCourtyardMetricsDisplay(distanceM, accuracyM) {
+  courtyardDistanceVal.textContent = Number.isFinite(distanceM)
+    ? formatDistanceLabel(distanceM)
+    : "—";
+  courtyardAccuracyVal.textContent = Number.isFinite(accuracyM)
+    ? `±${Math.round(accuracyM)} m`
+    : "—";
+}
+
+function getScreenOrientationAngleDeg() {
+  if (
+    window.screen &&
+    window.screen.orientation &&
+    Number.isFinite(window.screen.orientation.angle)
+  ) {
+    return window.screen.orientation.angle;
+  }
+  if (Number.isFinite(window.orientation)) {
+    return window.orientation;
+  }
+  return 0;
+}
+
+function resetCourtyardCalibrationBuffers() {
+  courtyardCalibStartMs = performance.now();
+  courtyardFloorWaitStartMs = courtyardCalibStartMs;
+  courtyardBestFloorY = null;
+  courtyardLastFloorHitPos = null;
+  courtyardLastFloorHitTime = 0;
+  courtyardGpsSamples = [];
+  courtyardGpsErrorReason = null;
+  courtyardCompassSamples = [];
+  courtyardCompassErrorReason = null;
+  courtyardPendingTap = false;
+  courtyardArrowLastDist = null;
+  courtyardArrow.hidden = true;
+}
+
+function handleCourtyardGpsFix(position) {
+  if (!courtyardModeActive && courtyardState === "idle") return;
+  const { latitude, longitude, accuracy } = position.coords || {};
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    !Number.isFinite(accuracy)
+  ) {
+    return;
+  }
+
+  courtyardGpsSamples.push({
+    lat: latitude,
+    lon: longitude,
+    accuracyM: accuracy,
+    time: performance.now(),
+  });
+  if (courtyardGpsSamples.length > COURTYARD_DRAGON_CONFIG.GPS_MAX_HISTORY) {
+    courtyardGpsSamples.shift();
+  }
+
+  // Always keep distance & GPS accuracy live in the HUD (never move a placed dragon).
+  const avg = averageGpsSamples(courtyardGpsSamples);
+  if (avg) {
+    const dist = haversineDistanceM(
+      avg.lat,
+      avg.lon,
+      COURTYARD_DRAGON_CONFIG.TARGET_LAT,
+      COURTYARD_DRAGON_CONFIG.TARGET_LON
+    );
+    updateCourtyardMetricsDisplay(dist, avg.accuracyM);
+  }
+}
+
+function handleCourtyardGpsError(err) {
+  if (err && err.code === 1) {
+    courtyardGpsErrorReason = "Location permission denied";
+  } else if (err && err.code === 2) {
+    courtyardGpsErrorReason = "Location unavailable";
+  } else {
+    courtyardGpsErrorReason = "Location timed out";
+  }
+}
+
+function handleCourtyardOrientationEvent(event, isAbsoluteEvent) {
+  if (!courtyardCompassActive) return;
+
+  const hasWebkitCompass =
+    Number.isFinite(event.webkitCompassHeading) && event.webkitCompassHeading >= 0;
+  if (!isAbsoluteEvent) {
+    // Ignore non-absolute fallback events once absolute readings arrive or if alpha isn't true-north.
+    if (courtyardCompassSource === "absolute") return;
+    if (event.absolute !== true && !hasWebkitCompass) return;
+  }
+
+  const headingDeg = deviceOrientationToHeadingDeg(
+    event,
+    getScreenOrientationAngleDeg()
+  );
+  if (!Number.isFinite(headingDeg)) return;
+
+  courtyardCompassSource = isAbsoluteEvent ? "absolute" : "fallback";
+
+  // Pair compass heading with the exact live WebXR camera yaw so rotating the
+  // phone while calibrating does not smear the north offset.
+  if (courtyardLatestCamPose) {
+    const offsetRad = computeNorthYawOffsetRad(
+      courtyardLatestCamPose.yawRad,
+      headingDeg
+    );
+    courtyardCompassSamples.push({ offsetRad, time: performance.now() });
+    if (courtyardCompassSamples.length > COURTYARD_DRAGON_CONFIG.COMPASS_MAX_HISTORY) {
+      courtyardCompassSamples.shift();
+    }
+  }
+}
+
+function onDeviceOrientationAbsolute(event) {
+  handleCourtyardOrientationEvent(event, true);
+}
+
+function onDeviceOrientationFallback(event) {
+  handleCourtyardOrientationEvent(event, false);
+}
+
+function startCourtyardSensors() {
+  stopCourtyardSensors();
+
+  // High-accuracy GPS watch
+  if ("geolocation" in navigator && typeof navigator.geolocation.watchPosition === "function") {
+    try {
+      courtyardGpsWatchId = navigator.geolocation.watchPosition(
+        handleCourtyardGpsFix,
+        handleCourtyardGpsError,
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 15000,
+        }
+      );
+    } catch (_err) {
+      courtyardGpsErrorReason = "Location unavailable";
+    }
+  } else {
+    courtyardGpsErrorReason = "Location unsupported";
+  }
+
+  // Compass (deviceorientationabsolute preferred, absolute deviceorientation fallback)
+  courtyardCompassActive = true;
+  courtyardCompassSource = null;
+  const attachCompassListeners = () => {
+    if (!courtyardCompassActive) return;
+    window.addEventListener("deviceorientationabsolute", onDeviceOrientationAbsolute, true);
+    window.addEventListener("deviceorientation", onDeviceOrientationFallback, true);
+  };
+
+  if (
+    typeof DeviceOrientationEvent !== "undefined" &&
+    typeof DeviceOrientationEvent.requestPermission === "function"
+  ) {
+    DeviceOrientationEvent.requestPermission()
+      .then((state) => {
+        if (state === "granted") {
+          attachCompassListeners();
+        } else {
+          courtyardCompassErrorReason = "Compass permission denied";
+        }
+      })
+      .catch(() => {
+        courtyardCompassErrorReason = "Compass permission denied";
+      });
+  } else if ("DeviceOrientationEvent" in window) {
+    attachCompassListeners();
+  } else {
+    courtyardCompassErrorReason = "Compass unsupported";
+  }
+}
+
+function stopCourtyardSensors() {
+  if (courtyardGpsWatchId !== null && "geolocation" in navigator) {
+    try {
+      navigator.geolocation.clearWatch(courtyardGpsWatchId);
+    } catch (_err) {
+      // Ignore clearWatch errors.
+    }
+    courtyardGpsWatchId = null;
+  }
+  courtyardCompassActive = false;
+  window.removeEventListener("deviceorientationabsolute", onDeviceOrientationAbsolute, true);
+  window.removeEventListener("deviceorientation", onDeviceOrientationFallback, true);
+}
+
+function enterCourtyardTapToPlace(reasonText) {
+  courtyardState = "tap_to_place";
   courtyardPlaced = false;
   courtyardPendingTap = false;
   courtyardPointers.clear();
@@ -2555,28 +2804,27 @@ function enterCourtyardTapToPlace() {
     anchorGroup.visible = false;
   }
   courtyardArrow.hidden = true;
-  courtyardControls.hidden = true;
-  setCourtyardStatus("scanning", "Point at the floor");
-  setCourtyardBanner("Move your phone over the floor, then tap the crosshair to place the dragon");
+  courtyardGestureHint.hidden = true;
+  courtyardAnimationRow.hidden = true;
+  courtyardMoveBtn.classList.add("is-active");
+  setCourtyardStatus("scanning", "Tap floor to place");
+  setCourtyardBanner(
+    reasonText
+      ? `${reasonText} — tap the floor crosshair to place the dragon`
+      : "Point at the floor and tap the crosshair to place the dragon"
+  );
 }
 
-function placeCourtyardDragonAt(frame, referenceSpace, worldPos) {
+function placeCourtyardDragonAt(frame, referenceSpace, worldPos, dragonYawRad, statusLabel) {
   if (!activeModelCache || !anchorGroup || !modelRoot) return;
 
   attachModelToRoot();
-
-  const activeCam = getActiveXRCamera();
-  camWorldPos.setFromMatrixPosition(activeCam.matrixWorld);
-  const faceCamYaw = Math.atan2(
-    camWorldPos.x - worldPos.x,
-    camWorldPos.z - worldPos.z
-  );
 
   const nativeH = activeModelCache.nativeHeight || 1.0;
   const courtyardScale = COURTYARD_DRAGON_CONFIG.DRAGON_HEIGHT_M / nativeH;
   baseScale = courtyardScale;
   modelScale = courtyardScale;
-  modelYaw = faceCamYaw;
+  modelYaw = dragonYawRad;
 
   anchorGroup.position.copy(worldPos);
   anchorGroup.quaternion.identity();
@@ -2586,39 +2834,21 @@ function placeCourtyardDragonAt(frame, referenceSpace, worldPos) {
   modelRoot.rotation.set(0, modelYaw, 0);
   modelRoot.scale.setScalar(modelScale);
 
-  courtyardInitialPlacement = {
-    position: worldPos.clone(),
-    yaw: faceCamYaw,
-    scale: courtyardScale,
-  };
-
   courtyardPlaced = true;
+  courtyardState = "placed";
   courtyardPendingTap = false;
+  courtyardMoveBtn.classList.remove("is-active");
+  courtyardGestureHint.hidden = false;
+  courtyardAnimationRow.hidden = !(activeModelCache.clipNames?.length > 0);
   if (reticle) reticle.visible = false;
 
-  setCourtyardBanner("", { visible: false });
-  courtyardControls.hidden = false;
   playModelClip(currentClipName);
-  setCourtyardStatus("tracking", "Dragon placed");
+  setCourtyardBanner("", { visible: false });
+  setCourtyardStatus("tracking", statusLabel || "Dragon placed");
 
   if (anchorsSupported) {
     createAnchorFromPlacement(frame, referenceSpace, null, worldPos);
   }
-}
-
-function resetCourtyardDragon() {
-  if (!courtyardPlaced || !courtyardInitialPlacement || !anchorGroup || !modelRoot) {
-    return;
-  }
-  modelScale = courtyardInitialPlacement.scale;
-  modelYaw = courtyardInitialPlacement.yaw;
-  anchorGroup.position.copy(courtyardInitialPlacement.position);
-  anchorGroup.quaternion.identity();
-  anchorGroup.visible = true;
-  modelRoot.rotation.set(0, modelYaw, 0);
-  modelRoot.scale.setScalar(modelScale);
-  playModelClip("Idle");
-  setCourtyardStatus("tracking", "Dragon reset");
 }
 
 function updateCourtyardOffscreenArrow(activeCam) {
@@ -2645,47 +2875,28 @@ function updateCourtyardOffscreenArrow(activeCam) {
     .applyMatrix4(activeCam.matrixWorldInverse);
   courtyardDragonNdc.copy(courtyardDragonCenter).project(activeCam);
 
-  const isBehind = courtyardDragonCamPos.z >= 0;
-  const isOutside =
-    Math.abs(courtyardDragonNdc.x) > 0.9 || Math.abs(courtyardDragonNdc.y) > 0.86;
-  if (!isBehind && !isOutside) {
+  const arrow = computeOffscreenArrow({
+    camPosX: courtyardDragonCamPos.x,
+    camPosY: courtyardDragonCamPos.y,
+    camPosZ: courtyardDragonCamPos.z,
+    ndcX: courtyardDragonNdc.x,
+    ndcY: courtyardDragonNdc.y,
+    viewportW: window.innerWidth,
+    viewportH: window.innerHeight,
+    marginX: 38,
+    marginTop: 96,
+    marginBottom: 176,
+  });
+
+  if (!arrow.offscreen) {
     courtyardArrow.hidden = true;
     return;
   }
 
-  // Use camera-space X/Y when behind the camera to avoid the negative-w flip.
-  let dx = isBehind ? courtyardDragonCamPos.x : courtyardDragonNdc.x;
-  let dy = isBehind ? -courtyardDragonCamPos.y : -courtyardDragonNdc.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 0.001) {
-    dx = 0;
-    dy = 1;
-  } else {
-    dx /= len;
-    dy /= len;
-  }
-
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const marginX = 38;
-  const marginTop = 92;
-  const marginBottom = 176;
-  const centerX = vw / 2;
-  const centerY = (marginTop + (vh - marginBottom)) / 2;
-  const halfW = Math.max(40, vw / 2 - marginX);
-  const halfH = Math.max(40, (vh - marginTop - marginBottom) / 2);
-  const scaleX = Math.abs(dx) > 1e-4 ? halfW / Math.abs(dx) : Infinity;
-  const scaleY = Math.abs(dy) > 1e-4 ? halfH / Math.abs(dy) : Infinity;
-  const t = Math.min(scaleX, scaleY);
-
-  const x = clamp(centerX + dx * t, marginX, vw - marginX);
-  const y = clamp(centerY + dy * t, marginTop, vh - marginBottom);
-  const angleDeg = (Math.atan2(dx, -dy) * 180) / Math.PI;
-
   courtyardArrow.hidden = false;
-  courtyardArrow.style.left = `${x.toFixed(1)}px`;
-  courtyardArrow.style.top = `${y.toFixed(1)}px`;
-  courtyardArrowRotator.style.transform = `rotate(${angleDeg.toFixed(1)}deg)`;
+  courtyardArrow.style.left = `${arrow.x.toFixed(1)}px`;
+  courtyardArrow.style.top = `${arrow.y.toFixed(1)}px`;
+  courtyardArrowRotator.style.transform = `rotate(${arrow.angleDeg.toFixed(1)}deg)`;
 
   const roundedDist = Math.max(0, Math.round(xrDist));
   if (courtyardArrowLastDist !== roundedDist) {
@@ -2711,33 +2922,209 @@ function renderCourtyardXRFrame(timestamp, frame) {
 
   const viewerPose = frame.getViewerPose(referenceSpace);
   if (!viewerPose) {
-    setCourtyardStatus("scanning", "Tracking paused — move slowly");
+    setCourtyardStatus("scanning", "Tracking paused — move phone slowly");
     renderer.render(scene, camera);
     return;
   }
 
+  // Record live XR camera pose & yaw clockwise from -Z for rotation-invariant compass averaging.
   const activeCam = getActiveXRCamera();
+  camWorldPos.setFromMatrixPosition(activeCam.matrixWorld);
+  courtyardCamQuat.setFromRotationMatrix(activeCam.matrixWorld);
+  courtyardCamForward.set(0, 0, -1).applyQuaternion(courtyardCamQuat);
+  courtyardLatestCamPose = {
+    x: camWorldPos.x,
+    y: camWorldPos.y,
+    z: camWorldPos.z,
+    yawRad: computeXrCameraYawFromNegZ(courtyardCamForward.x, courtyardCamForward.z),
+  };
 
-  if (!courtyardPlaced) {
-    let validHitPos = null;
-    let validHitNormal = null;
-
-    if (hitTestSource) {
-      const results = frame.getHitTestResults(hitTestSource);
-      for (let i = 0; i < results.length; i += 1) {
-        const pose = results[i].getPose(referenceSpace);
-        if (!pose) continue;
-        hitMatrix.fromArray(pose.transform.matrix);
-        hitMatrix.decompose(tempPos, tempQuat, tempScale);
-        surfaceNormal.set(0, 1, 0).applyQuaternion(tempQuat);
-        if (surfaceNormal.y >= HORIZONTAL_NORMAL_MIN_Y) {
-          validHitPos = tempPos.clone();
-          validHitNormal = surfaceNormal.clone();
-          break;
-        }
+  // Sample horizontal hit-test plane for floor height & tap-to-place crosshair.
+  let validHitPos = null;
+  let validHitNormal = null;
+  if (courtyardState !== "placed" && hitTestSource) {
+    const results = frame.getHitTestResults(hitTestSource);
+    for (let i = 0; i < results.length; i += 1) {
+      const pose = results[i].getPose(referenceSpace);
+      if (!pose) continue;
+      hitMatrix.fromArray(pose.transform.matrix);
+      hitMatrix.decompose(tempPos, tempQuat, tempScale);
+      surfaceNormal.set(0, 1, 0).applyQuaternion(tempQuat);
+      if (surfaceNormal.y >= HORIZONTAL_NORMAL_MIN_Y) {
+        validHitPos = tempPos.clone();
+        validHitNormal = surfaceNormal.clone();
+        break;
       }
     }
+  }
 
+  if (validHitPos) {
+    courtyardLastFloorHitPos = validHitPos;
+    courtyardLastFloorHitTime = timestamp;
+    const isLikelyGround = validHitPos.y <= camWorldPos.y - 0.55;
+    if (isLikelyGround) {
+      courtyardBestFloorY =
+        courtyardBestFloorY === null
+          ? validHitPos.y
+          : Math.min(courtyardBestFloorY, validHitPos.y);
+    } else if (
+      performance.now() - courtyardFloorWaitStartMs >=
+      COURTYARD_DRAGON_CONFIG.FLOOR_WAIT_FALLBACK_MS
+    ) {
+      courtyardBestFloorY =
+        courtyardBestFloorY === null
+          ? validHitPos.y
+          : Math.min(courtyardBestFloorY, validHitPos.y);
+    }
+  }
+
+  const elapsedMs = performance.now() - courtyardCalibStartMs;
+
+  if (courtyardState === "calibrating") {
+    if (reticle) reticle.visible = false;
+    if (anchorGroup) anchorGroup.visible = false;
+    courtyardArrow.hidden = true;
+
+    // Fallback check: GPS denied/unavailable/timeout
+    if (courtyardGpsErrorReason && courtyardGpsSamples.length === 0) {
+      enterCourtyardTapToPlace(courtyardGpsErrorReason);
+      renderer.render(scene, camera);
+      return;
+    }
+    if (
+      courtyardGpsSamples.length === 0 &&
+      elapsedMs >= COURTYARD_DRAGON_CONFIG.GPS_FIRST_FIX_TIMEOUT_MS
+    ) {
+      enterCourtyardTapToPlace("Location timed out");
+      renderer.render(scene, camera);
+      return;
+    }
+
+    // Fallback check: Compass denied/unavailable/timeout
+    if (courtyardCompassErrorReason && courtyardCompassSamples.length === 0) {
+      enterCourtyardTapToPlace(courtyardCompassErrorReason);
+      renderer.render(scene, camera);
+      return;
+    }
+    if (
+      courtyardCompassSamples.length === 0 &&
+      elapsedMs >= COURTYARD_DRAGON_CONFIG.COMPASS_FIRST_FIX_TIMEOUT_MS
+    ) {
+      enterCourtyardTapToPlace("Compass unavailable");
+      renderer.render(scene, camera);
+      return;
+    }
+
+    const gpsReady =
+      courtyardGpsSamples.length >= COURTYARD_DRAGON_CONFIG.GPS_SAMPLE_TARGET ||
+      (courtyardGpsSamples.length > 0 &&
+        elapsedMs >= COURTYARD_DRAGON_CONFIG.GPS_SAMPLE_WINDOW_MS);
+
+    if (gpsReady) {
+      const avgGps = averageGpsSamples(courtyardGpsSamples);
+      const distM = haversineDistanceM(
+        avgGps.lat,
+        avgGps.lon,
+        COURTYARD_DRAGON_CONFIG.TARGET_LAT,
+        COURTYARD_DRAGON_CONFIG.TARGET_LON
+      );
+      updateCourtyardMetricsDisplay(distM, avgGps.accuracyM);
+
+      if (avgGps.accuracyM > COURTYARD_DRAGON_CONFIG.GOOD_ACCURACY_M) {
+        enterCourtyardTapToPlace(
+          `GPS accuracy is ±${Math.round(avgGps.accuracyM)} m`
+        );
+        renderer.render(scene, camera);
+        return;
+      }
+
+      if (distM > COURTYARD_DRAGON_CONFIG.MAX_DISTANCE_M) {
+        courtyardState = "too_far";
+        setCourtyardStatus("scanning", "Walk closer");
+        setCourtyardBanner(
+          `You are ${Math.round(distM)} m away. Walk within ${COURTYARD_DRAGON_CONFIG.MAX_DISTANCE_M} m of the courtyard spot.`
+        );
+        renderer.render(scene, camera);
+        return;
+      }
+
+      const compassReady =
+        courtyardCompassSamples.length >=
+          COURTYARD_DRAGON_CONFIG.COMPASS_SAMPLE_TARGET ||
+        (courtyardCompassSamples.length > 0 &&
+          elapsedMs >= COURTYARD_DRAGON_CONFIG.COMPASS_SAMPLE_WINDOW_MS);
+
+      const floorReady = courtyardBestFloorY !== null;
+
+      if (compassReady && floorReady) {
+        const bearingDeg = initialBearingDeg(
+          avgGps.lat,
+          avgGps.lon,
+          COURTYARD_DRAGON_CONFIG.TARGET_LAT,
+          COURTYARD_DRAGON_CONFIG.TARGET_LON
+        );
+        const offsetMean = circularMeanRad(
+          courtyardCompassSamples.map((s) => s.offsetRad)
+        );
+        const placement = computeCourtyardPlacement({
+          camX: courtyardLatestCamPose.x,
+          camZ: courtyardLatestCamPose.z,
+          floorY: courtyardBestFloorY,
+          distanceM: distM,
+          bearingDeg,
+          northYawOffsetRad: offsetMean.meanRad,
+          dragonHeadingDeg: COURTYARD_DRAGON_CONFIG.DRAGON_HEADING_DEG,
+          minDistanceM: COURTYARD_DRAGON_CONFIG.MIN_PLACE_DISTANCE_M,
+          maxDistanceM: COURTYARD_DRAGON_CONFIG.MAX_PLACE_DISTANCE_M,
+        });
+
+        placeCourtyardDragonAt(
+          frame,
+          referenceSpace,
+          new THREE.Vector3(placement.x, placement.y, placement.z),
+          placement.dragonYawRad,
+          `Dragon placed · ${formatDistanceLabel(distM)}`
+        );
+      } else if (!compassReady) {
+        setCourtyardStatus("scanning", "Calibrating compass…");
+        setCourtyardBanner("Hold your phone upright briefly to lock compass direction…");
+      } else {
+        setCourtyardStatus("scanning", "Finding ground…");
+        setCourtyardBanner("Point your camera down slightly at the courtyard floor…");
+      }
+    } else {
+      setCourtyardStatus("scanning", "Locking GPS…");
+      const progress = `${courtyardGpsSamples.length}/${COURTYARD_DRAGON_CONFIG.GPS_SAMPLE_TARGET}`;
+      setCourtyardBanner(`Averaging high-accuracy GPS (${progress})…`);
+    }
+  } else if (courtyardState === "too_far") {
+    if (reticle) reticle.visible = false;
+    if (anchorGroup) anchorGroup.visible = false;
+    courtyardArrow.hidden = true;
+
+    const avgGps = averageGpsSamples(courtyardGpsSamples);
+    if (avgGps) {
+      const distM = haversineDistanceM(
+        avgGps.lat,
+        avgGps.lon,
+        COURTYARD_DRAGON_CONFIG.TARGET_LAT,
+        COURTYARD_DRAGON_CONFIG.TARGET_LON
+      );
+      if (
+        avgGps.accuracyM <= COURTYARD_DRAGON_CONFIG.GOOD_ACCURACY_M &&
+        distM <= COURTYARD_DRAGON_CONFIG.MAX_DISTANCE_M
+      ) {
+        courtyardState = "calibrating";
+        courtyardCalibStartMs = performance.now();
+        setCourtyardStatus("scanning", "In range — calibrating…");
+        setCourtyardBanner("You reached the courtyard! Preparing to place the dragon…");
+      } else {
+        setCourtyardBanner(
+          `You are ${Math.round(distM)} m away. Walk within ${COURTYARD_DRAGON_CONFIG.MAX_DISTANCE_M} m of the courtyard spot.`
+        );
+      }
+    }
+  } else if (courtyardState === "tap_to_place") {
     if (validHitPos && validHitNormal && reticle) {
       reticle.position.copy(validHitPos);
       reticle.quaternion.setFromUnitVectors(UP, validHitNormal);
@@ -2747,14 +3134,8 @@ function renderCourtyardXRFrame(timestamp, frame) {
         const pulse = 1 + 0.16 * Math.sin(timestamp * 0.005);
         reticleDot.scale.set(pulse, 1, pulse);
       }
-      courtyardLastFloorHitPos = validHitPos;
-      courtyardLastFloorHitTime = timestamp;
-      setCourtyardStatus("scanning", "Floor ready");
-      setCourtyardBanner("Tap the crosshair to place the dragon");
     } else if (reticle) {
       reticle.visible = false;
-      setCourtyardStatus("scanning", "Scanning floor…");
-      setCourtyardBanner("Point at the floor slowly until the crosshair appears");
     }
 
     if (courtyardPendingTap) {
@@ -2765,10 +3146,20 @@ function renderCourtyardXRFrame(timestamp, frame) {
           ? courtyardLastFloorHitPos
           : null);
       if (targetPos) {
-        placeCourtyardDragonAt(frame, referenceSpace, targetPos);
+        const faceCamYaw = Math.atan2(
+          camWorldPos.x - targetPos.x,
+          camWorldPos.z - targetPos.z
+        );
+        placeCourtyardDragonAt(
+          frame,
+          referenceSpace,
+          targetPos,
+          faceCamYaw,
+          "Dragon placed"
+        );
       }
     }
-  } else {
+  } else if (courtyardState === "placed") {
     if (reticle) reticle.visible = false;
     if (activeAnchor) {
       const tracked = frame.trackedAnchors;
@@ -2811,12 +3202,15 @@ function enterCourtyardXrUI() {
   courtyardHud.setAttribute("aria-hidden", "false");
   courtyardErrorOverlay.hidden = true;
   courtyardLoadingOverlay.hidden = false;
-  courtyardControls.hidden = true;
   courtyardArrow.hidden = true;
   courtyardBanner.hidden = true;
+  courtyardGestureHint.hidden = true;
+  courtyardAnimationRow.hidden = true;
+  courtyardMoveBtn.classList.remove("is-active");
   courtyardLastBannerText = "";
   courtyardLastStatusKey = "";
   courtyardArrowLastDist = null;
+  updateCourtyardMetricsDisplay(NaN, NaN);
 }
 
 function exitCourtyardARToLanding() {
@@ -2824,9 +3218,10 @@ function exitCourtyardARToLanding() {
   courtyardHud.setAttribute("aria-hidden", "true");
   courtyardLoadingOverlay.hidden = true;
   courtyardErrorOverlay.hidden = true;
-  courtyardControls.hidden = true;
   courtyardArrow.hidden = true;
   courtyardBanner.hidden = true;
+  courtyardGestureHint.hidden = true;
+  courtyardAnimationRow.hidden = true;
   arCanvasHost.hidden = true;
   arCanvasHost.setAttribute("aria-hidden", "true");
   landingScreen.hidden = false;
@@ -2837,7 +3232,6 @@ function exitCourtyardARToLanding() {
 function showCourtyardErrorModal(title, detail) {
   courtyardLoadingOverlay.hidden = true;
   courtyardBanner.hidden = true;
-  courtyardControls.hidden = true;
   courtyardArrow.hidden = true;
   courtyardErrorTitle.textContent = title;
   courtyardErrorDetail.textContent = detail;
@@ -2849,9 +3243,11 @@ async function stopCourtyardAR() {
   if (isStoppingXr) return;
   isStoppingXr = true;
   cancelXrRequested = true;
+  stopCourtyardSensors();
   courtyardModeActive = false;
   courtyardPlaced = false;
   courtyardPendingTap = false;
+  courtyardState = "idle";
   courtyardPointers.clear();
   courtyardPinchStart = null;
   if (reticle) {
@@ -2881,6 +3277,24 @@ async function stopCourtyardAR() {
   resetRendererAfterXR();
   isStoppingXr = false;
   exitCourtyardARToLanding();
+}
+
+function recalibrateCourtyardDragon() {
+  if (!courtyardModeActive || !xrSession) return;
+  releaseAnchor();
+  courtyardPlaced = false;
+  courtyardPointers.clear();
+  courtyardPinchStart = null;
+  courtyardMoveBtn.classList.remove("is-active");
+  courtyardGestureHint.hidden = true;
+  courtyardAnimationRow.hidden = true;
+  if (anchorGroup) anchorGroup.visible = false;
+  if (reticle) reticle.visible = false;
+  resetCourtyardCalibrationBuffers();
+  startCourtyardSensors();
+  courtyardState = "calibrating";
+  setCourtyardStatus("scanning", "Recalibrating…");
+  setCourtyardBanner("Recalibrating GPS and compass…");
 }
 
 async function onCourtyardXrSessionStarted(session) {
@@ -2920,7 +3334,7 @@ async function onCourtyardXrSessionStarted(session) {
 
   if (!hasDomOverlay) {
     session.addEventListener("select", () => {
-      if (!courtyardPlaced) {
+      if (courtyardState === "tap_to_place") {
         courtyardPendingTap = true;
       }
     });
@@ -2933,8 +3347,14 @@ async function onCourtyardXrSessionStarted(session) {
   clock.getDelta();
 
   courtyardModeActive = true;
+  courtyardPlaced = false;
+  courtyardState = "calibrating";
+  courtyardCalibStartMs = performance.now();
+  courtyardFloorWaitStartMs = courtyardCalibStartMs;
+
   courtyardLoadingOverlay.hidden = true;
-  enterCourtyardTapToPlace();
+  setCourtyardStatus("scanning", "Locking GPS…");
+  setCourtyardBanner("Getting high-accuracy location and compass…");
 
   renderer.setAnimationLoop(renderCourtyardXRFrame);
 }
@@ -2946,7 +3366,7 @@ function launchCourtyardDragon() {
     enterCourtyardXrUI();
     showCourtyardErrorModal(
       "HTTPS required",
-      "Floor AR requires HTTPS for camera access. Open the HTTPS GitHub Pages link."
+      "Courtyard AR needs HTTPS for camera, location, and compass access. Open the HTTPS GitHub Pages link."
     );
     return;
   }
@@ -2958,14 +3378,15 @@ function launchCourtyardDragon() {
   }
 
   cancelXrRequested = false;
-  courtyardLastFloorHitPos = null;
-  courtyardLastFloorHitTime = 0;
+  resetCourtyardCalibrationBuffers();
   enterCourtyardXrUI();
-  courtyardLoadingTitle.textContent = "Starting Floor AR";
+  courtyardLoadingTitle.textContent = "Finding the Dragon";
   courtyardLoadingDetail.textContent =
-    "Allow camera access when prompted to scan the floor.";
+    "Allow camera, location, and motion access when prompted.";
   setCourtyardStatus("scanning", "Starting AR…");
 
+  // Start GPS, compass, model preload, AND WebXR session immediately inside the tap gesture.
+  startCourtyardSensors();
   const modelPromise = ensureModelLoaded(courtyardModelConfig).catch(() => null);
 
   navigator.xr
@@ -2977,6 +3398,7 @@ function launchCourtyardDragon() {
     .then(async (session) => {
       const loaded = await modelPromise;
       if (!loaded) {
+        stopCourtyardSensors();
         try {
           await session.end();
         } catch (_err) {
@@ -2994,6 +3416,7 @@ function launchCourtyardDragon() {
       await onCourtyardXrSessionStarted(session);
     })
     .catch((err) => {
+      stopCourtyardSensors();
       if (cancelXrRequested) return;
       if (err && err.name === "NotSupportedError") {
         exitCourtyardARToLanding();
@@ -3029,7 +3452,7 @@ function setupCourtyardGestures() {
       y: event.clientY,
     });
 
-    if (!courtyardPlaced) {
+    if (courtyardState === "tap_to_place") {
       if (courtyardPointers.size === 1) {
         courtyardTapCandidate = {
           pointerId: event.pointerId,
@@ -3043,10 +3466,12 @@ function setupCourtyardGestures() {
       return;
     }
 
-    if (courtyardPointers.size === 1) {
-      courtyardRotateX = event.clientX;
-    } else if (courtyardPointers.size === 2) {
-      initCourtyardPinch();
+    if (courtyardState === "placed") {
+      if (courtyardPointers.size === 1) {
+        courtyardRotateX = event.clientX;
+      } else if (courtyardPointers.size === 2) {
+        initCourtyardPinch();
+      }
     }
   });
 
@@ -3057,7 +3482,7 @@ function setupCourtyardGestures() {
       y: event.clientY,
     });
 
-    if (!courtyardPlaced) {
+    if (courtyardState === "tap_to_place") {
       if (
         courtyardTapCandidate &&
         courtyardTapCandidate.pointerId === event.pointerId &&
@@ -3070,6 +3495,8 @@ function setupCourtyardGestures() {
       }
       return;
     }
+
+    if (courtyardState !== "placed") return;
 
     if (courtyardPointers.size === 1 && modelRoot) {
       const deltaX = event.clientX - courtyardRotateX;
@@ -3095,7 +3522,7 @@ function setupCourtyardGestures() {
     if (!courtyardPointers.has(event.pointerId)) return;
     courtyardPointers.delete(event.pointerId);
 
-    if (!courtyardPlaced) {
+    if (courtyardState === "tap_to_place") {
       if (
         courtyardTapCandidate &&
         courtyardTapCandidate.pointerId === event.pointerId &&
@@ -3361,11 +3788,12 @@ function setupControls() {
   backBtn.addEventListener("click", () => stopXR({ openScanner: false }));
   retryBtn.addEventListener("click", launchPlaneARSession);
 
-  // Mode 3: Direct Tap-to-Place Floor Dragon AR controls
-  courtyardMoveBtn.addEventListener("click", enterCourtyardTapToPlace);
-  courtyardResetBtn.addEventListener("click", resetCourtyardDragon);
+  // Mode 3: Courtyard Dragon AR controls
+  courtyardMoveBtn.addEventListener("click", () => {
+    enterCourtyardTapToPlace();
+  });
+  courtyardRecalibrateBtn.addEventListener("click", recalibrateCourtyardDragon);
   courtyardStopBtn.addEventListener("click", stopCourtyardAR);
-  courtyardStopTopBtn.addEventListener("click", stopCourtyardAR);
   courtyardCancelBtn.addEventListener("click", stopCourtyardAR);
   courtyardBackBtn.addEventListener("click", stopCourtyardAR);
   courtyardRetryBtn.addEventListener("click", () => {
@@ -3426,10 +3854,10 @@ async function checkBrowserCapabilities() {
   }
   courtyardWebXrSupported = webxrSupported;
 
-  // Floor Dragon button always stays enabled: WebXR AR on Android Chrome, 3D view otherwise.
+  // Courtyard Dragon button always stays enabled: WebXR AR on Android Chrome, 3D view otherwise.
   findDragonBtn.disabled = false;
   findDragonBtn.textContent = webxrSupported
-    ? "Place Dragon on Floor"
+    ? "Find the Dragon"
     : "View Dragon in 3D";
 
   if (webxrSupported) {
